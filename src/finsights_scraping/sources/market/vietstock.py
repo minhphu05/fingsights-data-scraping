@@ -433,11 +433,10 @@ class VietstockPublicBoardClient:
                 "Vietstock live board response did not include a provider trading date; refusing to stamp records with the local date"
             )
         trade_date = max(reported_dates)
-        if trade_date != window.end_date:
-            # On weekends and exchange holidays preserve only the symbol catalog.
-            # The published quotes and index readings may belong to an earlier
-            # session, so wait for that exact session's scheduled collection.
-            return records
+        if trade_date > window.end_date:
+            raise ProviderContractError(
+                f"Vietstock returned future trade date {trade_date} for requested session {window.end_date}"
+            )
 
         for exchange_code, rows in stock_lists.items():
             for row in rows:
@@ -445,11 +444,18 @@ class VietstockPublicBoardClient:
                 if not symbol:
                     continue
                 row_date = self._parse_date(row.get("tradingDate") or row.get("tradeDate"))
-                if row_date and row_date != trade_date:
-                    continue
+                record_date = row_date or trade_date
+                if record_date > window.end_date:
+                    raise ProviderContractError(
+                        f"Vietstock quote {symbol} has future trade date {record_date}"
+                    )
                 fields = self._quote_fields(row, exchange_code, observed_at, zone)
+                daily_only = record_date < window.end_date
+                fields["daily_only"] = daily_only
+                if daily_only:
+                    fields["is_final"] = True
                 records.append(MarketRecord(
-                    kind="quote", provider_code="vietstock", trade_date=trade_date,
+                    kind="quote", provider_code="vietstock", trade_date=record_date,
                     symbol_or_index=symbol, observed_at=observed_at, fields=fields,
                     raw_payload={**row, "source": "banggia.vietstock.vn", "unit_policy": {
                         "price": "SignalR price fields are raw VND; UI displays price divided by 1,000",
@@ -469,19 +475,27 @@ class VietstockPublicBoardClient:
             if not isinstance(data, dict):
                 raise ProviderContractError(f"Vietstock board omitted required index snapshot {code}")
             chart = latest_chart_by_code.get(code, {})
-            close = self._first_number(data, "closeIndex", "indexValue", "lastIndex")
+            chart_date = self._parse_date(chart.get("tradingDate"))
+            summary_date = self._parse_date(data.get("tradingDate") or data.get("tradeDate"))
+            index_date = chart_date or summary_date or trade_date
+            if index_date > window.end_date:
+                raise ProviderContractError(
+                    f"Vietstock index {code} has future trade date {index_date}"
+                )
+            summary_matches_date = summary_date is None or summary_date == index_date
+            close = self._first_number(data, "closeIndex", "indexValue", "lastIndex") if summary_matches_date else None
             if close is None:
                 close = self._first_number(chart, "lastIndex")
-            prior = self._first_number(data, "priorIndex", "priorCloseIndex", "referenceIndex")
-            change = self._first_number(data, "change")
+            prior = self._first_number(data, "priorIndex", "priorCloseIndex", "referenceIndex") if summary_matches_date else None
+            change = self._first_number(data, "change") if summary_matches_date else None
             if close is None:
                 raise ProviderContractError(f"Vietstock board index {code} has no parseable close value")
             change_points = close - prior if prior is not None else change
-            pct_change = self._first_number(data, "perChange", "changePercent", "perchange")
+            pct_change = self._first_number(data, "perChange", "changePercent", "perchange") if summary_matches_date else None
             if pct_change is None and prior:
                 pct_change = (change_points / prior) * 100 if change_points is not None else None
-            total_vol = self._first_number(data, "totalVol", "totalVolume")
-            total_val = self._first_number(data, "totalVal", "totalValue")
+            total_vol = self._first_number(data, "totalVol", "totalVolume") if summary_matches_date else None
+            total_val = self._first_number(data, "totalVal", "totalValue") if summary_matches_date else None
             name, exchange = index_meta.get(code, (code, ""))
             fields = {
                 "index_value": close,
@@ -490,7 +504,11 @@ class VietstockPublicBoardClient:
                 "total_volume": int(total_vol) if total_vol is not None else None,
                 "turnover_vnd": int(total_val * 1_000_000_000) if total_val is not None else None,
                 "exchange_code": exchange,
-                "is_final": observed_at.time() >= time(15, 30),
+                "open_points": self._first_number(chart, "openIndex", "openingIndex", "open"),
+                "high_points": self._first_number(chart, "highestIndex", "highIndex", "high"),
+                "low_points": self._first_number(chart, "lowestIndex", "lowIndex", "low"),
+                "daily_only": index_date < window.end_date,
+                "is_final": index_date < window.end_date or observed_at.time() >= time(15, 30),
             }
             raw_payload = {
                 "index_code": code,
@@ -501,7 +519,7 @@ class VietstockPublicBoardClient:
                 "turnover_source_unit": "billion VND as displayed on the public board",
             }
             records.append(MarketRecord(
-                kind="index", provider_code="vietstock", trade_date=trade_date,
+                kind="index", provider_code="vietstock", trade_date=index_date,
                 symbol_or_index=code, observed_at=observed_at, fields=fields,
                 raw_payload=raw_payload,
             ))

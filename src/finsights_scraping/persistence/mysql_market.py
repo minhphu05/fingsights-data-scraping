@@ -68,12 +68,23 @@ class Node2MarketWriter:
         latest_indices: dict[tuple[int, object], tuple[MarketRecord, int]] = {}
         with self.engine.begin() as connection:
             for record in sorted(records, key=lambda item: (item.trade_date, item.observed_at)):
+                daily_only = bool(record.fields.get("daily_only"))
                 if record.kind == "quote":
-                    security_id, provider_id = self._persist_quote(connection, record)
-                    latest_quotes[(security_id, record.trade_date)] = (record, provider_id)
+                    security_id, provider_id = self._persist_quote(
+                        connection, record, persist_snapshot=not daily_only
+                    )
+                    if daily_only:
+                        self._persist_daily_quote(connection, record, security_id, provider_id)
+                    else:
+                        latest_quotes[(security_id, record.trade_date)] = (record, provider_id)
                 elif record.kind == "index":
-                    index_id, provider_id = self._persist_index(connection, record)
-                    latest_indices[(index_id, record.trade_date)] = (record, provider_id)
+                    index_id, provider_id = self._persist_index(
+                        connection, record, persist_snapshot=not daily_only
+                    )
+                    if daily_only:
+                        self._persist_daily_index(connection, record, index_id, provider_id)
+                    else:
+                        latest_indices[(index_id, record.trade_date)] = (record, provider_id)
                 else:
                     raise ValueError(f"Unsupported Vietstock record kind: {record.kind}")
             for (security_id, _trade_date), (record, provider_id) in latest_quotes.items():
@@ -254,7 +265,9 @@ class Node2MarketWriter:
         return int(value)
 
 
-    def _persist_quote(self, connection, record: MarketRecord) -> tuple[int, int]:
+    def _persist_quote(
+        self, connection, record: MarketRecord, *, persist_snapshot: bool = True
+    ) -> tuple[int, int]:
         provider_id = self._provider_id(connection, record.provider_code)
         exchange_code = str(record.fields.get("exchange_code") or "").strip().upper()
         if exchange_code:
@@ -285,6 +298,8 @@ class Node2MarketWriter:
             if len(candidates) != 1:
                 raise RuntimeError(f"Vietstock row {record.symbol_or_index!r} needs exchange_code to resolve its canonical security")
             security_id = candidates[0]
+        if not persist_snapshot:
+            return int(security_id), provider_id
         fields = {}
         for key, value in record.fields.items():
             if key not in QUOTE_COLUMNS:
@@ -345,7 +360,9 @@ class Node2MarketWriter:
             f"ON DUPLICATE KEY UPDATE {', '.join(assignments)}, updated_at=CURRENT_TIMESTAMP"
         ), params)
 
-    def _persist_index(self, connection, record: MarketRecord) -> tuple[int, int]:
+    def _persist_index(
+        self, connection, record: MarketRecord, *, persist_snapshot: bool = True
+    ) -> tuple[int, int]:
         provider_id = self._provider_id(connection, record.provider_code)
         index_id = connection.execute(text(
             "SELECT id FROM market_indices WHERE code=:code AND is_active=1"
@@ -381,6 +398,8 @@ class Node2MarketWriter:
                 index_id = connection.execute(text(
                     "SELECT id FROM market_indices WHERE code=:code"
                 ), {"code": record.symbol_or_index}).scalar_one()
+        if not persist_snapshot:
+            return int(index_id), provider_id
         fields = {key: _decimal_or_raw(value) for key, value in record.fields.items() if key in INDEX_COLUMNS}
         params = {"index_id": int(index_id), "provider_id": provider_id,
                   "observed_at": record.observed_at.astimezone(timezone.utc).replace(tzinfo=None),
