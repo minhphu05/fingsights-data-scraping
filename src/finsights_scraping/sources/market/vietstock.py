@@ -400,7 +400,7 @@ class VietstockPublicBoardClient:
                     "exchange_code": exchange_code,
                 }
         self.security_catalog = list(catalog.values())
-        self._validate_board_coverage(stock_lists, index_summary)
+        self._validate_board_coverage(stock_lists, index_summary, index_chart)
 
         records: list[MarketRecord] = []
         chart_rows = index_chart if isinstance(index_chart, dict) else {}
@@ -530,6 +530,7 @@ class VietstockPublicBoardClient:
         self,
         stock_lists: dict[str, list[dict[str, Any]]],
         index_summary: Any,
+        index_chart: Any,
     ) -> None:
         if not self.config.get("coverage", {}).get("validate_each_returned_trade_date", False):
             return
@@ -542,13 +543,26 @@ class VietstockPublicBoardClient:
             for exchange, rows in stock_lists.items()
         }
         actual_exchanges = {code for code, symbols in symbols_by_exchange.items() if symbols}
-        actual_indices = {
-            code
-            for code, summary_key in self.index_keys.items()
-            if isinstance(index_summary, dict)
-            and isinstance(index_summary.get(summary_key), dict)
-            and self._first_number(index_summary[summary_key], "closeIndex", "indexValue", "lastIndex") is not None
-        }
+        chart_rows = index_chart if isinstance(index_chart, dict) else {}
+        actual_indices: set[str] = set()
+        for code, summary_key in self.index_keys.items():
+            summary = index_summary.get(summary_key) if isinstance(index_summary, dict) else None
+            summary_has_value = (
+                isinstance(summary, dict)
+                and self._first_number(summary, "closeIndex", "indexValue", "lastIndex") is not None
+            )
+            chart_values = chart_rows.get(self.index_chart_keys.get(code, "")) or []
+            chart_last = next(
+                (item for item in reversed(chart_values) if isinstance(item, dict)),
+                None,
+            ) if isinstance(chart_values, list) else None
+            chart_has_value = (
+                isinstance(chart_last, dict)
+                and self._first_number(chart_last, "lastIndex", "indexValue", "closeIndex") is not None
+                and self._parse_date(chart_last.get("tradingDate")) is not None
+            )
+            if summary_has_value or chart_has_value:
+                actual_indices.add(code)
         missing_exchanges = self.required_exchanges - actual_exchanges
         missing_indices = self.required_indices - actual_indices
         minimum_counts = {
