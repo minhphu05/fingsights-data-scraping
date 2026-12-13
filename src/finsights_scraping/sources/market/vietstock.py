@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
-from urllib.parse import urljoin, urlparse
-from datetime import date, datetime
+import asyncio
+import json
+from urllib.parse import quote, urljoin, urlparse
+from datetime import date, datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -214,7 +216,11 @@ class VietstockHistoryClient:
 
 
 class VietstockPublicBoardClient:
-    """Scrapes market index snapshots directly from the public Vietstock board."""
+    """Reads the anonymous market-board feed used by Vietstock's public UI.
+
+    This feed is current-session only. It is intentionally not used to answer
+    historical date-range requests; those require a licensed DataFeed contract.
+    """
 
     def __init__(self, config: dict[str, Any] | None = None):
         self.config = config or {}
@@ -222,17 +228,60 @@ class VietstockPublicBoardClient:
             "url", "https://banggia.vietstock.vn"
         )
         self.timezone_name = str(self.config.get("timezone", "Asia/Ho_Chi_Minh"))
+        live_board = self.config.get("providers", {}).get("live_board", {})
+        self.hub_path = str(live_board.get("signalr_hub_path", "/stockMarketRealtime"))
+        self.exchange_categories = {
+            int(key): str(value).strip().upper()
+            for key, value in live_board.get("exchange_categories", {
+                "1": "HOSE", "2": "HNX", "3": "UPCOM",
+            }).items()
+        }
+        self.index_keys = {
+            str(code).strip().upper(): str(key)
+            for code, key in live_board.get("index_keys", {
+                "VN-INDEX": "vniTotalIndex",
+                "HNX-INDEX": "hnxTotalIndex",
+                "UPCOM-INDEX": "upcomTotalIndex",
+                "VN30-INDEX": "vn30TotalIndex",
+                "HNX30-INDEX": "hnx30TotalIndex",
+            }).items()
+        }
+        self.index_chart_keys = {
+            "VN-INDEX": "vnIndex",
+            "HNX-INDEX": "hnxIndex",
+            "UPCOM-INDEX": "upcomIndex",
+            "VN30-INDEX": "vn30Index",
+            "HNX30-INDEX": "hnx30Index",
+        }
+        self.required_exchanges = {
+            str(value).strip().upper()
+            for value in self.config.get("coverage", {}).get("securities", {}).get(
+                "exchanges", ["HOSE", "HNX", "UPCOM"]
+            )
+        }
+        self.required_indices = {
+            str(value).strip().upper()
+            for value in self.config.get("coverage", {}).get("indices", {}).get(
+                "required_codes", list(self.index_keys)
+            )
+        }
         self.fetch_attempts: list[dict[str, Any]] = []
 
     async def collect(self, window: DateWindow) -> list[MarketRecord]:
-        from bs4 import BeautifulSoup
-
         zone = ZoneInfo(self.timezone_name)
+        now = datetime.now(zone)
+        local_today = now.date()
+        if window.start_date != local_today or window.end_date != local_today:
+            raise ProviderContractError(
+                "Vietstock public board is current-session only; arbitrary historical "
+                "start_date/end_date requires an enabled licensed DataFeed provider"
+            )
         headers = {
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.7",
+            "Referer": self.board_url,
         }
-        requested_at = datetime.now(zone).replace(tzinfo=None)
+        requested_at = now.replace(tzinfo=None)
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=True, headers=headers) as client:
             try:
                 response = await client.get(self.board_url)
@@ -247,10 +296,78 @@ class VietstockPublicBoardClient:
                     "size_bytes": len(response.content),
                     "outcome": "SUCCESS",
                 })
+                hub_url = urljoin(self.board_url.rstrip("/") + "/", self.hub_path.lstrip("/"))
+                negotiation = await client.post(
+                    urljoin(hub_url.rstrip("/") + "/", "negotiate"),
+                    params={"negotiateVersion": "1"},
+                    headers={"Origin": f"{urlparse(self.board_url).scheme}://{urlparse(self.board_url).netloc}"},
+                )
+                negotiation.raise_for_status()
+                negotiate_payload = negotiation.json()
+                connection_token = negotiate_payload.get("connectionToken") or negotiate_payload.get("connectionId")
+                if not connection_token:
+                    raise ProviderContractError("Vietstock board negotiation did not return a SignalR connection token")
+                try:
+                    import websockets
+                except ImportError as exc:
+                    raise ProviderContractError(
+                        "The Vietstock public board collector requires the websockets package"
+                    ) from exc
+
+                parsed = urlparse(hub_url)
+                websocket_url = f"wss://{parsed.netloc}{parsed.path}?id={quote(str(connection_token), safe='')}"
+                socket_headers = {
+                    "Origin": f"{parsed.scheme}://{parsed.netloc}",
+                    "Referer": self.board_url,
+                    "User-Agent": headers["User-Agent"],
+                }
+                cookie = client.cookies.get(".AspNetCore.Cookies")
+                if cookie:
+                    socket_headers["Cookie"] = f".AspNetCore.Cookies={cookie}"
+
+                async with websockets.connect(
+                    websocket_url,
+                    additional_headers=socket_headers,
+                    open_timeout=20,
+                    close_timeout=5,
+                    max_size=16 * 1024 * 1024,
+                ) as socket:
+                    await socket.send(json.dumps({"protocol": "json", "version": 1}) + "\x1e")
+                    handshake = await asyncio.wait_for(socket.recv(), timeout=15)
+                    handshake_text = handshake.decode() if isinstance(handshake, bytes) else str(handshake)
+                    handshake_messages = [item for item in handshake_text.split("\x1e") if item]
+                    if not handshake_messages:
+                        raise ProviderContractError("Vietstock SignalR returned an empty handshake")
+                    handshake_result = json.loads(handshake_messages[0])
+                    if handshake_result.get("error"):
+                        raise ProviderContractError("Vietstock SignalR handshake failed")
+
+                    stock_lists: dict[str, list[dict[str, Any]]] = {}
+                    for category_id, exchange_code in sorted(self.exchange_categories.items()):
+                        result = await self._invoke(socket, "GetStockPriceByStockExchange", [category_id])
+                        if not isinstance(result, list):
+                            raise ProviderContractError(
+                                f"Vietstock board returned a non-list security result for {exchange_code}"
+                            )
+                        stock_lists[exchange_code] = [row for row in result if isinstance(row, dict)]
+                    index_summary = await self._invoke(socket, "GetTotalMarketIndex", [])
+                    index_chart = await self._invoke(socket, "GetMarketIndexChart", [])
+                self.fetch_attempts.append({
+                    "url": hub_url,
+                    "resource_kind": "public_board_signalr",
+                    "requested_at": requested_at,
+                    "completed_at": datetime.now(zone).replace(tzinfo=None),
+                    "http_status": negotiation.status_code,
+                    "content_type": negotiation.headers.get("content-type"),
+                    "size_bytes": len(response.content) + len(negotiation.content),
+                    "outcome": "SUCCESS",
+                    "exchange_row_counts": {key: len(value) for key, value in stock_lists.items()},
+                    "index_keys": sorted(index_summary) if isinstance(index_summary, dict) else [],
+                })
             except Exception as exc:
                 self.fetch_attempts.append({
                     "url": self.board_url,
-                    "resource_kind": "public_price_board",
+                    "resource_kind": "public_board_signalr",
                     "requested_at": requested_at,
                     "completed_at": datetime.now(zone).replace(tzinfo=None),
                     "http_status": getattr(getattr(exc, "response", None), "status_code", None),
@@ -260,61 +377,238 @@ class VietstockPublicBoardClient:
                 })
                 raise
 
-        soup = BeautifulSoup(response.content, "lxml")
         records: list[MarketRecord] = []
-        observed_at = datetime.combine(window.end_date, datetime.min.time()).replace(
-            hour=15, minute=0, second=0, tzinfo=zone
-        )
-
-        for i in range(1, 15):
-            m_node = soup.select_one(f"#index-market-{i}")
-            c_node = soup.select_one(f"#index-close-{i}")
-            vol_node = soup.select_one(f"#index-totalVol-{i}")
-            val_node = soup.select_one(f"#index-totalVal-{i}")
-            if not m_node:
+        chart_rows = index_chart if isinstance(index_chart, dict) else {}
+        observed_at = datetime.now(zone)
+        reported_dates: list[date] = []
+        latest_chart_by_code: dict[str, dict[str, Any]] = {}
+        for code, chart_key in self.index_chart_keys.items():
+            values = chart_rows.get(chart_key) or []
+            if not isinstance(values, list) or not values:
                 continue
-
-            name = m_node.text.strip()
-            try:
-                ref = float(m_node.get("data-value") or 0)
-                close = float(c_node.get("data-value") or 0) if c_node else ref
-                vol = int(float(vol_node.get("data-value") or 0)) if vol_node else 0
-                val = float(val_node.get("data-value") or 0) if val_node else 0.0
-            except (ValueError, TypeError):
+            latest = next((item for item in reversed(values) if isinstance(item, dict)), None)
+            if not latest:
                 continue
+            latest_chart_by_code[code] = latest
+            provider_date = self._parse_date(latest.get("tradingDate"))
+            if provider_date:
+                reported_dates.append(provider_date)
 
-            change = round(close - ref, 2)
-            pct_change = round((change / ref) * 100, 2) if ref else 0.0
+        if not reported_dates:
+            summary_dates = []
+            if isinstance(index_summary, dict):
+                for item in index_summary.values():
+                    if isinstance(item, dict):
+                        parsed = self._parse_date(item.get("tradingDate") or item.get("tradeDate"))
+                        if parsed:
+                            summary_dates.append(parsed)
+            reported_dates = summary_dates
+        if not reported_dates:
+            raise ProviderContractError(
+                "Vietstock live board response did not include a provider trading date; refusing to stamp records with the local date"
+            )
+        trade_date = max(reported_dates)
+        if trade_date != window.end_date:
+            # Holidays and closed sessions may still show the last session on the board.
+            # They are valid no-op runs, but must not be written as today's observations.
+            return records
 
+        for exchange_code, rows in stock_lists.items():
+            for row in rows:
+                symbol = str(row.get("stockCode") or "").strip().upper()
+                if not symbol:
+                    continue
+                row_date = self._parse_date(row.get("tradingDate") or row.get("tradeDate"))
+                if row_date and row_date != trade_date:
+                    continue
+                fields = self._quote_fields(row, exchange_code, observed_at, zone)
+                records.append(MarketRecord(
+                    kind="quote", provider_code="vietstock", trade_date=trade_date,
+                    symbol_or_index=symbol, observed_at=observed_at, fields=fields,
+                    raw_payload={**row, "source": "banggia.vietstock.vn", "unit_policy": {
+                        "price": "SignalR price fields are raw VND; UI displays price divided by 1,000",
+                        "volume": "SignalR volume fields are raw shares; UI displays volume divided by 10",
+                    }},
+                ))
+
+        index_meta = {
+            "VN-INDEX": ("VN-Index", "HOSE"),
+            "VN30-INDEX": ("VN30", "HOSE"),
+            "HNX-INDEX": ("HNX-Index", "HNX"),
+            "HNX30-INDEX": ("HNX30", "HNX"),
+            "UPCOM-INDEX": ("UPCoM-Index", "UPCOM"),
+        }
+        for code, summary_key in self.index_keys.items():
+            data = index_summary.get(summary_key) if isinstance(index_summary, dict) else None
+            if not isinstance(data, dict):
+                raise ProviderContractError(f"Vietstock board omitted required index snapshot {code}")
+            chart = latest_chart_by_code.get(code, {})
+            close = self._first_number(data, "closeIndex", "indexValue", "lastIndex")
+            if close is None:
+                close = self._first_number(chart, "lastIndex")
+            prior = self._first_number(data, "priorIndex", "priorCloseIndex", "referenceIndex")
+            change = self._first_number(data, "change")
+            if close is None:
+                raise ProviderContractError(f"Vietstock board index {code} has no parseable close value")
+            change_points = close - prior if prior is not None else change
+            pct_change = self._first_number(data, "perChange", "changePercent", "perchange")
+            if pct_change is None and prior:
+                pct_change = (change_points / prior) * 100 if change_points is not None else None
+            total_vol = self._first_number(data, "totalVol", "totalVolume")
+            total_val = self._first_number(data, "totalVal", "totalValue")
+            name, exchange = index_meta.get(code, (code, ""))
             fields = {
-                "reference_price": ref,
-                "close_price": close,
                 "index_value": close,
-                "price_change": change,
-                "change_points": change,
-                "pct_change": pct_change,
+                "change_points": change_points,
                 "change_percent": pct_change,
-                "total_volume": vol,
-                "total_value_bil_vnd": val,
-                "turnover_vnd": int(val * 1_000_000_000),
+                "total_volume": int(total_vol) if total_vol is not None else None,
+                "turnover_vnd": int(total_val * 1_000_000_000) if total_val is not None else None,
+                "exchange_code": exchange,
+                "is_final": observed_at.time() >= time(15, 30),
             }
             raw_payload = {
+                "index_code": code,
                 "index_name": name,
-                "ref_val": m_node.get("data-value"),
-                "close_val": c_node.get("data-value") if c_node else None,
-                "vol_val": vol_node.get("data-value") if vol_node else None,
-                "val_val": val_node.get("data-value") if val_node else None,
+                "summary": data,
+                "latest_chart_point": chart,
                 "source": "banggia.vietstock.vn",
+                "turnover_source_unit": "billion VND as displayed on the public board",
             }
             records.append(MarketRecord(
-                kind="index",
-                provider_code="vietstock",
-                trade_date=window.end_date,
-                symbol_or_index=name,
-                observed_at=observed_at,
-                fields=fields,
+                kind="index", provider_code="vietstock", trade_date=trade_date,
+                symbol_or_index=code, observed_at=observed_at, fields=fields,
                 raw_payload=raw_payload,
             ))
 
+        if self.config.get("coverage", {}).get("validate_each_returned_trade_date", False):
+            quotes_by_exchange: dict[str, set[str]] = {}
+            for record in records:
+                if record.kind == "quote":
+                    exchange = str(record.fields.get("exchange_code", "")).upper()
+                    quotes_by_exchange.setdefault(exchange, set()).add(record.symbol_or_index)
+            actual_exchanges = set(quotes_by_exchange)
+            actual_indices = {r.symbol_or_index for r in records if r.kind == "index"}
+            missing_exchanges = self.required_exchanges - actual_exchanges
+            missing_indices = self.required_indices - actual_indices
+            minimum_counts = {
+                str(exchange).strip().upper(): int(count)
+                for exchange, count in self.config.get("coverage", {}).get("securities", {}).get(
+                    "minimum_symbols_per_exchange", {}
+                ).items()
+            }
+            undersized_exchanges = {
+                exchange: len(quotes_by_exchange.get(exchange, set()))
+                for exchange, minimum in minimum_counts.items()
+                if len(quotes_by_exchange.get(exchange, set())) < minimum
+            }
+            if missing_exchanges or missing_indices or undersized_exchanges:
+                raise ProviderContractError(
+                    f"Vietstock public board partial coverage for {trade_date}: "
+                    f"missing quote exchanges={sorted(missing_exchanges)}, missing indices={sorted(missing_indices)}"
+                    f", undersized exchange symbol lists={undersized_exchanges}"
+                )
         return records
+
+    @staticmethod
+    async def _invoke(socket, method: str, arguments: list[Any]) -> Any:
+        invocation_id = f"finsights-{method}-{asyncio.get_running_loop().time():.6f}"
+        await socket.send(json.dumps({
+            "type": 1,
+            "invocationId": invocation_id,
+            "target": method,
+            "arguments": arguments,
+        }, separators=(",", ":")) + "\x1e")
+        deadline = asyncio.get_running_loop().time() + 35
+        while True:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise ProviderContractError(f"Vietstock SignalR method {method} timed out")
+            frame = await asyncio.wait_for(socket.recv(), timeout=remaining)
+            if isinstance(frame, bytes):
+                frame = frame.decode("utf-8", errors="replace")
+            for raw in str(frame).split("\x1e"):
+                if not raw:
+                    continue
+                message = json.loads(raw)
+                if message.get("type") == 3 and message.get("invocationId") == invocation_id:
+                    if message.get("error"):
+                        raise ProviderContractError(f"Vietstock SignalR method {method} failed")
+                    return message.get("result")
+
+    @staticmethod
+    def _parse_date(value: Any) -> date | None:
+        return VietstockHistoryClient._parse_date(value)
+
+    def _quote_fields(self, row: dict[str, Any], exchange_code: str,
+                      observed_at: datetime, zone: ZoneInfo) -> dict[str, Any]:
+        source_price_unit = float(self.config.get("providers", {}).get("live_board", {}).get(
+            "price_multiplier_to_vnd", 1
+        ))
+        source_volume_unit = float(self.config.get("providers", {}).get("live_board", {}).get(
+            "volume_multiplier_to_shares", 1
+        ))
+        turnover_multiplier = self.config.get("providers", {}).get("live_board", {}).get(
+            "turnover_multiplier_to_vnd", 1
+        )
+        # SignalR returns raw VND and raw shares; the public UI scales these for display.
+        def price(*keys: str):
+            value = self._first_number(row, *keys)
+            return value * source_price_unit if value is not None else None
+
+        def volume(*keys: str):
+            value = self._first_number(row, *keys)
+            return int(value * source_volume_unit) if value is not None else None
+
+        status = str(row.get("marketState") or row.get("state") or "").strip() or None
+        return {
+            "exchange_code": exchange_code,
+            "security_name": str(row.get("stockName") or "").strip() or None,
+            "reference_price_vnd": price("basicPrice"),
+            "ceiling_price_vnd": price("ceilingPrice"),
+            "floor_price_vnd": price("floorPrice"),
+            "last_price_vnd": price("lastPrice", "price"),
+            "change_vnd": price("change"),
+            "change_percent": self._first_number(row, "perChange", "perchange"),
+            "matched_volume": volume("totalVol"),
+            "total_volume": volume("totalVol"),
+            "total_turnover_vnd": (
+                int(value * float(turnover_multiplier))
+                if turnover_multiplier is not None
+                and (value := self._first_number(row, "totalVal", "totalValue")) is not None
+                else None
+            ),
+            "open_price_vnd": price("openPrice"),
+            "high_price_vnd": price("highestPrice", "highPrice"),
+            "low_price_vnd": price("lowestPrice", "lowPrice"),
+            "average_price_vnd": price("avrPrice", "averagePrice"),
+            "foreign_buy_volume": volume("foreignTotalBuyVol"),
+            "foreign_sell_volume": volume("foreignTotalSellVol"),
+            "bid_price_1_vnd": price("best1Bid"),
+            "bid_volume_1": volume("best1BidVol"),
+            "bid_price_2_vnd": price("best2Bid"),
+            "bid_volume_2": volume("best2BidVol"),
+            "bid_price_3_vnd": price("best3Bid"),
+            "bid_volume_3": volume("best3BidVol"),
+            "ask_price_1_vnd": price("best1Offer"),
+            "ask_volume_1": volume("best1OfferVol"),
+            "ask_price_2_vnd": price("best2Offer"),
+            "ask_volume_2": volume("best2OfferVol"),
+            "ask_price_3_vnd": price("best3Offer"),
+            "ask_volume_3": volume("best3OfferVol"),
+            "market_state": status,
+            "is_delayed": False,
+            "is_final": observed_at.astimezone(zone).time() >= time(15, 30),
+        }
+
+    @staticmethod
+    def _first_number(row: dict[str, Any], *keys: str) -> float | None:
+        for key in keys:
+            value = row.get(key)
+            if value is None or value == "":
+                continue
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                continue
+        return None
 

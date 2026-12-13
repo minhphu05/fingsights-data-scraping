@@ -363,6 +363,8 @@ class Node2MarketWriter:
         return True
 
     def _persist_daily_quote(self, connection, record: MarketRecord, security_id: int, provider_id: int) -> None:
+        if not self._is_final(record):
+            return
         close = record.fields.get("last_price_vnd")
         if close is None:
             return
@@ -398,6 +400,8 @@ class Node2MarketWriter:
         ), params)
 
     def _persist_daily_index(self, connection, record: MarketRecord, index_id: int, provider_id: int) -> None:
+        if not self._is_final(record):
+            return
         close = record.fields.get("index_value")
         if close is None:
             return

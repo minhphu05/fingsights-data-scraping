@@ -14,6 +14,10 @@ coverage:
   securities:
     mode: all_active_listed_symbols
     exchanges: [HOSE, HNX, UPCOM]
+    minimum_symbols_per_exchange:
+      HOSE: 300
+      HNX: 200
+      UPCOM: 600
   indices:
     # HOSE is an exchange, represented by VN-INDEX plus the VN30 benchmark.
     required_codes: [VN-INDEX, VN30-INDEX, HNX-INDEX, HNX30-INDEX, UPCOM-INDEX]
@@ -37,6 +41,20 @@ providers:
     url: https://banggia.vietstock.vn/
     supports_historical_date_range: false
     supports_current_snapshot_only: true
+    signalr_hub_path: /stockMarketRealtime
+    exchange_categories:
+      1: HOSE
+      2: HNX
+      3: UPCOM
+    index_keys:
+      VN-INDEX: vniTotalIndex
+      HNX-INDEX: hnxTotalIndex
+      UPCOM-INDEX: upcomTotalIndex
+      VN30-INDEX: vn30TotalIndex
+      HNX30-INDEX: hnx30TotalIndex
+    price_multiplier_to_vnd: 1
+    volume_multiplier_to_shares: 1
+    turnover_multiplier_to_vnd: 1
   licensed_history:
     enabled: false
     # Enable only after obtaining Vietstock DataFeed/API documentation and credentials.

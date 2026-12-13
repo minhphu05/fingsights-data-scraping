@@ -13,7 +13,7 @@ from dagster import Definitions, Field, RunRequest, SkipReason, String, job, op,
 
 from ..domain.models import Article
 from ..domain.windows import DateWindow
-from ..persistence import Node2DisclosureWriter, Node2FundamentalsWriter, Node2MarketWriter, Node2NewsWriter, ScrapeAuditWriter
+from ..persistence import MarketReadModelPublisher, Node2DisclosureWriter, Node2FundamentalsWriter, Node2MarketWriter, Node2NewsWriter, ScrapeAuditWriter
 from ..persistence.news_quality_backfill import NewsQualityBackfill
 from ..sources.disclosures import (
     InvestorRelationsClient,
@@ -640,6 +640,17 @@ def collect_vietstock_market(context):
         raise
 
 
+@op
+def project_market_read_model(context):
+    publisher = MarketReadModelPublisher()
+    try:
+        summary = publisher.run()
+        context.log.info(f"Canonical-to-read-model projection complete: {json.dumps(summary, ensure_ascii=False)}")
+        return summary
+    finally:
+        publisher.close()
+
+
 @op(config_schema={
     "start_date": Field(String, is_required=False, description="Inclusive price history start date YYYY-MM-DD (defaults to today)"),
     "end_date": Field(String, is_required=False, description="Inclusive price history end date YYYY-MM-DD (defaults to today)"),
@@ -953,9 +964,14 @@ def baomoi_news_job():
     collect_baomoi_news()
 
 
-@job(name="vietstock_market_job", tags=_pod_tags("vietstock", "512Mi"), description="Licensed Vietstock data collection; one isolated K3s run pod.")
+@job(name="vietstock_market_job", tags=_pod_tags("vietstock", "512Mi"), description="Vietstock HOSE/HNX/UPCOM quote and market-index collection; one isolated K3s run pod.")
 def vietstock_market_job():
     collect_vietstock_market()
+
+
+@job(name="market_read_model_projection_job", tags=_pod_tags("market-read-model", "1Gi"), description="Project canonical market and financial news data into the finsights_market API read model.")
+def market_read_model_projection_job():
+    project_market_read_model()
 
 
 @job(name="cophieu68_market_job", tags=_pod_tags("cophieu68-market", "1Gi"), description="CoPhieu68 daily prices, foreign volumes, statements and ratios into Node 2.")
@@ -1196,12 +1212,21 @@ def baomoi_daily_news_schedule(context):
     name="vietstock_eod_schedule",
 )
 def vietstock_eod_schedule(context):
-    if not _vietstock_schedule_ready():
-        return SkipReason("Vietstock EOD is paused until licensed DataFeed credentials and field mapping are configured.")
     run_day = context.scheduled_execution_time.astimezone(LOCAL_TZ).date().isoformat()
     return RunRequest(run_key=f"vietstock-eod-{run_day}", run_config={
         "ops": {"collect_vietstock_market": {"config": {"start_date": run_day, "end_date": run_day}}}
     })
+
+
+@schedule(
+    job=market_read_model_projection_job,
+    cron_schedule="30 18 * * 1-5",
+    execution_timezone="Asia/Ho_Chi_Minh",
+    name="market_read_model_projection_schedule",
+)
+def market_read_model_projection_schedule(context):
+    run_day = context.scheduled_execution_time.astimezone(LOCAL_TZ).date().isoformat()
+    return RunRequest(run_key=f"market-read-model-{run_day}")
 
 
 @schedule(
@@ -1222,6 +1247,7 @@ defs = Definitions(
         cafef_news_job,
         baomoi_news_job,
         vietstock_market_job,
+        market_read_model_projection_job,
         cophieu68_market_job,
         financial_news_job,
         news_quality_backfill_job,
@@ -1234,6 +1260,7 @@ defs = Definitions(
         cafef_daily_news_schedule,
         baomoi_daily_news_schedule,
         vietstock_eod_schedule,
+        market_read_model_projection_schedule,
         cophieu68_daily_schedule,
         *configured_news_schedules.values(),
         *official_disclosure_schedules.values(),

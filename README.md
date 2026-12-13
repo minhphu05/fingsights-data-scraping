@@ -10,6 +10,7 @@ Python source adapters and Dagster jobs for financial news, market data, and off
 | Source, run, item, fetch-attempt and checkpoint audit | MySQL Node 2 `finsights_scraping` | Scrape history and retry/reconciliation evidence only |
 | Full article bodies, publishers, authors and security matches | MySQL Node 2 `finsights_news` | Canonical news product data |
 | Securities, daily prices, index/quote snapshots and canonical aliases | MySQL Node 2 `finsights_market_data` | Canonical market facts and symbol/company matching |
+| API-facing instruments, latest quotes, daily candles, indices, and financial news projection | MySQL Node 2 `finsights_market` | Idempotent read model projected from `finsights_market_data` and `finsights_news` |
 | Exchange issuer filings, corporate actions, and regulator notices | MySQL Node 2 `finsights_disclosures` | HOSE/HNX issuer disclosures, VSDC rights events, and UBCKNN notices; source URLs and attachments are retained as metadata |
 | Binary assets and object location metadata | OCI Object Storage; references in MySQL Node 2 | Article bodies stay in MySQL; binary media downloads remain disabled |
 
@@ -31,7 +32,7 @@ src/finsights_scraping/
   sources/news/rss.py     # Retained legacy adapter; not used by Financial News jobs
   sources/news/configured_html.py # Paginated full-HTML archive adapter
   sources/news/sitemap_html.py # Sitemap URL discovery + full-HTML article parsing
-  sources/market/vietstock.py # Licensed historical DataFeed adapter
+  sources/market/vietstock.py # Public SignalR board feed and licensed historical adapter
   persistence/            # Node 2 canonical data writes and collection audit writes
   storage/                # UUID asset identity and object-key rules
   orchestration/          # One Dagster job/schedule per source
@@ -90,7 +91,9 @@ Set `collection_enabled: false` to pause a source. Licensed sources use `license
 
 Source publication and quote timestamps are converted to UTC for `DATETIME` columns; `business_date` / `trade_date` remain Vietnam-local calendar dates for exact range filtering.
 
-The public Vietstock board is a live/current view. The job therefore uses only a licensed DataFeed/API response with a provider trade date and observation time. Its required coverage includes all active stock symbols on HOSE, HNX, and UPCOM plus VN-Index, VN30-Index, HNX-Index, HNX30-Index, and UPCoM-Index. Optional extensions include VNAllshare, VNMidcap, VN100, VNSmallcap, HNX30TRI, and the UPCoM Large/Medium/Small indices; enable them only if the DataFeed contract supplies those fields. HOSE lists its full index family and HNX lists additional HNX/UPCoM benchmarks on their official pages: [HOSE index factsheet](https://staticfile.hsx.vn/Uploads/UploadDocuments/2478336/Form_Factsheet_MCIndices_VN_T07.2026.pdf) and [HNX stock/index page](https://www.hnx.vn/vi-vn/co-phieu.html). The current adapter rejects missing dates, rows outside the requested window, and a date with no quote on one of the three exchanges or a missing required index. That confirms exchange/index presence, not every active symbol; full-universe assurance still depends on the DataFeed contract guaranteeing its symbol coverage or a separate reconciliation against an official active-symbol roster. The example mapping is deliberately blank: fill it from the contract before enabling the scheduled job. No old date will be fabricated from today's live quote.
+The public Vietstock board exposes a current-session SignalR feed. `vietstock_market_job` reads the public-board lists for HOSE, HNX, and UPCOM and the five index snapshots VN-INDEX, VN30-INDEX, HNX-INDEX, HNX30-INDEX, and UPCOM-INDEX. Each run checks that all three exchanges and five required indices appeared. It uses the provider's trading date and current observation time; on weekends, holidays, or a stale board it records a successful no-op instead of relabeling the previous session as today. This source only supports the current session. Arbitrary `start_date`/`end_date` history remains disabled unless a licensed DataFeed endpoint and its exact field mapping are supplied. Optional indices such as VNAllshare, VN100, HNX30TRI, or UPCoM size indices are not invented from the public board.
+
+An independent `market_read_model_projection_job` copies non-delisted instruments, latest quotes, final daily stock candles, latest indices, and daily index candles from `finsights_market_data` into `finsights_market`. It publishes only canonical news marked published and financially approved, maintains symbol links, and removes articles when their canonical status/relevance changes. News runs once as a full initial sync and then by updated timestamps; replaying a run is idempotent. Full text is projected only where the canonical publisher permits licensed full-text retention. The weekday projection schedule runs at 18:30 Vietnam time, after the Vietstock and CoPhieu68 collection schedules.
 
 ### CoPhieu68 market and financial data
 
@@ -125,7 +128,8 @@ Every object has a UUID `asset_uid`; SHA-256 and size support content deduplicat
 | Job | Default schedule | Behavior |
 | --- | --- | --- |
 | `cafef_news_job` | Daily at 02:00 Vietnam time, starting 2026-11-24 | Collect the previous calendar day after it has elapsed |
-| `vietstock_market_job` | Weekdays at 16:30 Vietnam time | EOD snapshot after the session; Dagster skips it until the licensed endpoint/token are configured |
+| `vietstock_market_job` | Weekdays at 16:30 Vietnam time | Current public-board EOD snapshot across HOSE/HNX/UPCOM and five indices |
+| `market_read_model_projection_job` | Weekdays at 18:30 Vietnam time | Canonical market/news to `finsights_market` read-model sync |
 | `thanhnien_news_job` | Daily at 02:00 Vietnam time, starting 2026-11-24 | Collect the previous calendar day |
 | `tuoitre_news_job` | Daily at 02:00 Vietnam time, starting 2026-11-24 | Collect the previous calendar day |
 | `vnexpress_news_job` | Daily at 02:00 Vietnam time, starting 2026-11-24 | Collect the previous calendar day |
@@ -140,7 +144,7 @@ The scraper pods request 100m CPU/256 MiB and have limits of 500m CPU/1 GiB for 
 
 ## Configuration and secrets
 
-Set `NEWS_DATABASE_URL`, `MARKET_DATABASE_URL`, and `SCRAPING_DATABASE_URL` to Node 2 databases `finsights_news`, `finsights_market_data`, and `finsights_scraping`. `MARKET_DATABASE_URL` uses the market-data app account, whose password CoreDB provisions from `MYSQL_SCRAPING_APP_PASSWORD`. `ASSETS_DATABASE_URL` is optional until normalized asset rows are written. All MySQL writers use `MYSQL_NODE_2_TLS_CA_FILE` and refuse plaintext connections. These collectors write to Node 2 and do not write to Node 1 or the MarketService read-model database `finsights_market`. See `.env.example` for names/placeholders; do not commit populated values. `VIETSTOCK_API_TOKEN` is a secret.
+Set `NEWS_DATABASE_URL`, `MARKET_DATABASE_URL`, `MARKET_READ_MODEL_DATABASE_URL`, and `SCRAPING_DATABASE_URL` to Node 2 databases `finsights_news`, `finsights_market_data`, `finsights_market`, and `finsights_scraping`. The projector reads canonical databases using `MYSQL_NEWS_APP_PASSWORD` and `MYSQL_SCRAPING_APP_PASSWORD`, then writes `finsights_market` with the least-privilege `finsights_market_publisher` account and existing `MYSQL_MARKET_APP_PASSWORD`. `ASSETS_DATABASE_URL` is optional until normalized asset rows are written. All MySQL connections use `MYSQL_NODE_2_TLS_CA_FILE` and refuse plaintext. See `.env.example` for names/placeholders; do not commit populated values. `VIETSTOCK_API_TOKEN` is only for optional licensed historical DataFeed access.
 
 Dagster's run launcher supplies the Node 2 database URLs, app-password secrets, and MySQL CA ConfigMap to isolated K3s run pods. The code-server image or its container-context config must roll out after configuration changes so new runs use the same Node 2 settings.
 
