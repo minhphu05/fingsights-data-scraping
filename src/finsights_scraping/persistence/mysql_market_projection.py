@@ -137,13 +137,13 @@ class MarketReadModelPublisher:
                            p.close_vnd, p.matched_volume,
                            ROW_NUMBER() OVER (PARTITION BY p.security_id, p.trading_date
                              ORDER BY CASE provider.code WHEN 'cophieu68' THEN 0 ELSE 1 END,
-                                      p.updated_at DESC, p.id DESC) AS row_number
+                                      p.updated_at DESC, p.id DESC) AS rn
                     FROM market_prices_daily p
                     JOIN market_securities s ON s.id=p.security_id
                     JOIN market_providers provider ON provider.id=p.provider_id
                     WHERE p.is_final=1 AND s.trading_status <> 'delisted'
                 ) ranked
-                WHERE row_number=1
+                WHERE rn=1
             """)).mappings().all()
         values = [dict(row) for row in rows]
         with self.target_engine.begin() as target:
@@ -218,11 +218,11 @@ class MarketReadModelPublisher:
                            daily.low_points, daily.close_points, daily.change_points,
                            daily.change_percent, daily.total_volume, daily.turnover_vnd,
                            ROW_NUMBER() OVER (PARTITION BY daily.index_id, daily.trading_date
-                             ORDER BY daily.updated_at DESC, daily.id DESC) AS row_number
+                             ORDER BY daily.updated_at DESC, daily.id DESC) AS rn
                     FROM market_index_prices_daily daily
                     JOIN market_indices idx ON idx.id=daily.index_id
                     WHERE idx.is_active=1
-                ) ranked WHERE row_number=1
+                ) ranked WHERE rn=1
             """)).mappings().all()
         values = [dict(row) for row in rows]
         with self.target_engine.begin() as target:
