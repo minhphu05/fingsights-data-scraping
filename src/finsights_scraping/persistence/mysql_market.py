@@ -94,6 +94,49 @@ class Node2MarketWriter:
             """)).mappings().all()
         return [dict(row) for row in rows]
 
+    def persist_market_catalog(
+        self,
+        securities: list[dict[str, str]],
+        indices: list[dict[str, str]],
+    ) -> dict[str, int]:
+        """Upsert the public exchange roster and benchmark definitions without prices."""
+        with self.engine.begin() as connection:
+            for security in securities:
+                exchange_id = self._ensure_exchange(connection, security["exchange_code"].upper())
+                symbol = security["symbol"].strip().upper()
+                if not symbol:
+                    continue
+                connection.execute(text("""
+                    INSERT INTO market_securities
+                        (security_uid, exchange_id, symbol, name, security_type, currency,
+                         trading_status, metadata_json)
+                    VALUES (:uid, :exchange_id, :symbol, :name, 'stock', 'VND', 'listed', :metadata)
+                    ON DUPLICATE KEY UPDATE
+                        name=COALESCE(NULLIF(VALUES(name), ''), market_securities.name),
+                        trading_status='listed',
+                        metadata_json=COALESCE(market_securities.metadata_json, VALUES(metadata_json)),
+                        updated_at=CURRENT_TIMESTAMP
+                """), {
+                    "uid": str(uuid.uuid4()),
+                    "exchange_id": exchange_id,
+                    "symbol": symbol,
+                    "name": security.get("name") or symbol,
+                    "metadata": json.dumps({"catalog_source": "vietstock_public_board"}),
+                })
+
+            for index in indices:
+                exchange_id = self._ensure_exchange(connection, index["exchange_code"].upper())
+                connection.execute(text("""
+                    INSERT INTO market_indices (code, name, exchange_id, currency, is_active)
+                    VALUES (:code, :name, :exchange_id, 'VND', 1)
+                    ON DUPLICATE KEY UPDATE name=VALUES(name), exchange_id=VALUES(exchange_id), is_active=1
+                """), {
+                    "code": index["code"].strip().upper(),
+                    "name": index["name"],
+                    "exchange_id": exchange_id,
+                })
+        return {"securities": len(securities), "indices": len(indices)}
+
     def persist_daily_history(self, records: list[MarketRecord]) -> int:
         """Bulk-persist historical daily rows and source snapshots with two executemany calls."""
         if not records:

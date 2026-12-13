@@ -616,6 +616,7 @@ def collect_vietstock_market(context):
         run_config = {"provider": "public_board", "url": client.board_url}
 
     audit = ScrapeAuditWriter()
+    market_writer = Node2MarketWriter()
     run_row_id = audit.start_run(
         source_code=source_config["source_code"], source_kind="market",
         display_name=source_config["name"], base_url=source_config["website"],
@@ -625,19 +626,31 @@ def collect_vietstock_market(context):
     )
     try:
         records = asyncio.run(client.collect(window))
-        persisted = Node2MarketWriter().persist_records(records)
+        catalog_summary = market_writer.persist_market_catalog(
+            getattr(client, "security_catalog", []),
+            getattr(client, "index_catalog", []),
+        )
+        persisted = market_writer.persist_records(records)
         audit.save_items(run_row_id, source_config["source_code"], records)
         audit.save_attempts(run_row_id, source_config["source_code"], client.fetch_attempts)
         audit.finish_run(run_row_id, "SUCCESS", discovered=len(records), persisted=persisted)
         context.log.info(
-            f"Vietstock ({provider_kind}) collection completed: {persisted} records persisted",
-            extra={"provider": provider_kind, "records_persisted": persisted},
+            f"Vietstock ({provider_kind}) collection completed: {persisted} market records persisted; "
+            f"catalog securities={catalog_summary['securities']}, indices={catalog_summary['indices']}",
+            extra={"provider": provider_kind, "records_persisted": persisted, **catalog_summary},
         )
-        return {"market_records_persisted": persisted, "provider": provider_kind}
+        return {
+            "market_records_persisted": persisted,
+            "catalog_securities_upserted": catalog_summary["securities"],
+            "catalog_indices_upserted": catalog_summary["indices"],
+            "provider": provider_kind,
+        }
     except Exception as exc:
         audit.save_attempts(run_row_id, source_config["source_code"], client.fetch_attempts)
         audit.finish_run(run_row_id, "FAILED", discovered=0, persisted=0, failed=1, error=str(exc)[:4000])
         raise
+    finally:
+        market_writer.engine.dispose()
 
 
 @op

@@ -265,6 +265,14 @@ class VietstockPublicBoardClient:
                 "required_codes", list(self.index_keys)
             )
         }
+        self.security_catalog: list[dict[str, str]] = []
+        self.index_catalog = [
+            {"code": "VN-INDEX", "name": "VN-Index", "exchange_code": "HOSE"},
+            {"code": "VN30-INDEX", "name": "VN30", "exchange_code": "HOSE"},
+            {"code": "HNX-INDEX", "name": "HNX-Index", "exchange_code": "HNX"},
+            {"code": "HNX30-INDEX", "name": "HNX30", "exchange_code": "HNX"},
+            {"code": "UPCOM-INDEX", "name": "UPCoM-Index", "exchange_code": "UPCOM"},
+        ]
         self.fetch_attempts: list[dict[str, Any]] = []
 
     async def collect(self, window: DateWindow) -> list[MarketRecord]:
@@ -377,6 +385,23 @@ class VietstockPublicBoardClient:
                 })
                 raise
 
+        # Keep the authoritative exchange roster even when the board is closed.
+        # Prices below remain trade-date gated, so a weekend run cannot invent a
+        # quote timestamp or relabel the last session as today's data.
+        catalog: dict[tuple[str, str], dict[str, str]] = {}
+        for exchange_code, rows in stock_lists.items():
+            for row in rows:
+                symbol = str(row.get("stockCode") or "").strip().upper()
+                if not symbol:
+                    continue
+                catalog[(exchange_code, symbol)] = {
+                    "symbol": symbol,
+                    "name": str(row.get("stockName") or "").strip() or symbol,
+                    "exchange_code": exchange_code,
+                }
+        self.security_catalog = list(catalog.values())
+        self._validate_board_coverage(stock_lists, index_summary)
+
         records: list[MarketRecord] = []
         chart_rows = index_chart if isinstance(index_chart, dict) else {}
         observed_at = datetime.now(zone)
@@ -409,8 +434,9 @@ class VietstockPublicBoardClient:
             )
         trade_date = max(reported_dates)
         if trade_date != window.end_date:
-            # Holidays and closed sessions may still show the last session on the board.
-            # They are valid no-op runs, but must not be written as today's observations.
+            # On weekends and exchange holidays preserve only the symbol catalog.
+            # The published quotes and index readings may belong to an earlier
+            # session, so wait for that exact session's scheduled collection.
             return records
 
         for exchange_code, rows in stock_lists.items():
@@ -480,34 +506,50 @@ class VietstockPublicBoardClient:
                 raw_payload=raw_payload,
             ))
 
-        if self.config.get("coverage", {}).get("validate_each_returned_trade_date", False):
-            quotes_by_exchange: dict[str, set[str]] = {}
-            for record in records:
-                if record.kind == "quote":
-                    exchange = str(record.fields.get("exchange_code", "")).upper()
-                    quotes_by_exchange.setdefault(exchange, set()).add(record.symbol_or_index)
-            actual_exchanges = set(quotes_by_exchange)
-            actual_indices = {r.symbol_or_index for r in records if r.kind == "index"}
-            missing_exchanges = self.required_exchanges - actual_exchanges
-            missing_indices = self.required_indices - actual_indices
-            minimum_counts = {
-                str(exchange).strip().upper(): int(count)
-                for exchange, count in self.config.get("coverage", {}).get("securities", {}).get(
-                    "minimum_symbols_per_exchange", {}
-                ).items()
-            }
-            undersized_exchanges = {
-                exchange: len(quotes_by_exchange.get(exchange, set()))
-                for exchange, minimum in minimum_counts.items()
-                if len(quotes_by_exchange.get(exchange, set())) < minimum
-            }
-            if missing_exchanges or missing_indices or undersized_exchanges:
-                raise ProviderContractError(
-                    f"Vietstock public board partial coverage for {trade_date}: "
-                    f"missing quote exchanges={sorted(missing_exchanges)}, missing indices={sorted(missing_indices)}"
-                    f", undersized exchange symbol lists={undersized_exchanges}"
-                )
         return records
+
+    def _validate_board_coverage(
+        self,
+        stock_lists: dict[str, list[dict[str, Any]]],
+        index_summary: Any,
+    ) -> None:
+        if not self.config.get("coverage", {}).get("validate_each_returned_trade_date", False):
+            return
+        symbols_by_exchange = {
+            exchange: {
+                str(row.get("stockCode") or "").strip().upper()
+                for row in rows
+                if str(row.get("stockCode") or "").strip()
+            }
+            for exchange, rows in stock_lists.items()
+        }
+        actual_exchanges = {code for code, symbols in symbols_by_exchange.items() if symbols}
+        actual_indices = {
+            code
+            for code, summary_key in self.index_keys.items()
+            if isinstance(index_summary, dict)
+            and isinstance(index_summary.get(summary_key), dict)
+            and self._first_number(index_summary[summary_key], "closeIndex", "indexValue", "lastIndex") is not None
+        }
+        missing_exchanges = self.required_exchanges - actual_exchanges
+        missing_indices = self.required_indices - actual_indices
+        minimum_counts = {
+            str(exchange).strip().upper(): int(count)
+            for exchange, count in self.config.get("coverage", {}).get("securities", {}).get(
+                "minimum_symbols_per_exchange", {}
+            ).items()
+        }
+        undersized_exchanges = {
+            exchange: len(symbols_by_exchange.get(exchange, set()))
+            for exchange, minimum in minimum_counts.items()
+            if len(symbols_by_exchange.get(exchange, set())) < minimum
+        }
+        if missing_exchanges or missing_indices or undersized_exchanges:
+            raise ProviderContractError(
+                "Vietstock public board partial coverage: "
+                f"missing quote exchanges={sorted(missing_exchanges)}, missing indices={sorted(missing_indices)}, "
+                f"undersized exchange symbol lists={undersized_exchanges}"
+            )
 
     @staticmethod
     async def _invoke(socket, method: str, arguments: list[Any]) -> Any:
