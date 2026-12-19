@@ -23,6 +23,8 @@ The canonical close and change fields use index points; volume uses shares; valu
 
 The CoPhieu68 index job runs at 17:45 Vietnam time, Vietstock HNX30 history at 17:50, and the HNX report job at 18:30 on weekdays. Each re-reads a rolling seven-calendar-day window so late or temporarily unparseable reports can be corrected idempotently; the canonical-to-read-model projection runs at 19:30. Dagster manual backfills accept inclusive `start_date` and `end_date` values.
 
+The read-model projection combines provider rows field-by-field: HNX remains primary for official close/change and turnover, while Vietstock is primary for HNX30 OHLC/volume and fills its missing-report dates. Rows that combine providers are marked `merged_sources`; the canonical Node 2 tables keep each provider's original values and URL separately.
+
 ## Coverage boundary
 
 `history_available` means the repository has a concrete public historical source configured. `catalog_only` means the index is named in the catalog but no historical rows are claimed yet. HNX reports have up to 15 rows per available report date; other HOSE sector/strategy series remain catalog-only until an authenticated historical data feed is configured. SSI FastConnect and DNSE OpenAPI document richer breadth and transaction metrics, but require account-issued credentials and signatures/API keys.

@@ -216,30 +216,78 @@ class MarketReadModelPublisher:
     def _sync_index_candles(self) -> int:
         with self.market_engine.connect() as source:
             rows = source.execute(text("""
-                SELECT code AS symbol, trading_date, open_points, high_points, low_points,
-                       close_points, change_points, change_percent, total_volume, turnover_vnd,
-                       previous_close_points, advances_count, unchanged_count, declines_count,
-                       ceiling_count, floor_count, total_constituents, total_trade_count,
-                       matched_volume, matched_value_vnd, put_through_volume, put_through_value_vnd,
-                       foreign_buy_volume, foreign_sell_volume, foreign_buy_value_vnd, foreign_sell_value_vnd,
-                       source_url, data_quality, is_final
-                FROM (
-                    SELECT idx.code, daily.trading_date, daily.open_points, daily.high_points,
-                           daily.low_points, daily.close_points, daily.change_points,
-                           daily.change_percent, daily.total_volume, daily.turnover_vnd,
-                           daily.previous_close_points, daily.advances_count, daily.unchanged_count,
-                           daily.declines_count, daily.ceiling_count, daily.floor_count,
-                           daily.total_constituents, daily.total_trade_count, daily.matched_volume,
-                           daily.matched_value_vnd, daily.put_through_volume, daily.put_through_value_vnd,
-                           daily.foreign_buy_volume, daily.foreign_sell_volume,
-                           daily.foreign_buy_value_vnd, daily.foreign_sell_value_vnd,
-                           daily.source_url, daily.data_quality, daily.is_final,
-                           ROW_NUMBER() OVER (PARTITION BY daily.index_id, daily.trading_date
-                             ORDER BY daily.updated_at DESC, daily.id DESC) AS rn
-                    FROM market_index_prices_daily daily
-                    JOIN market_indices idx ON idx.id=daily.index_id
-                    WHERE idx.is_active=1
-                ) ranked WHERE rn=1
+                SELECT idx.code AS code, daily.trading_date,
+                       COALESCE(MAX(CASE WHEN provider.code='hnx_statistics' THEN daily.open_points END),
+                                MAX(CASE WHEN provider.code='vietstock_index_history' THEN daily.open_points END),
+                                MAX(CASE WHEN provider.code='cophieu68' THEN daily.open_points END),
+                                MAX(CASE WHEN provider.code='vietstock' THEN daily.open_points END),
+                                MAX(daily.open_points)) AS open_points,
+                       COALESCE(MAX(CASE WHEN provider.code='hnx_statistics' THEN daily.high_points END),
+                                MAX(CASE WHEN provider.code='vietstock_index_history' THEN daily.high_points END),
+                                MAX(CASE WHEN provider.code='cophieu68' THEN daily.high_points END),
+                                MAX(CASE WHEN provider.code='vietstock' THEN daily.high_points END),
+                                MAX(daily.high_points)) AS high_points,
+                       COALESCE(MAX(CASE WHEN provider.code='hnx_statistics' THEN daily.low_points END),
+                                MAX(CASE WHEN provider.code='vietstock_index_history' THEN daily.low_points END),
+                                MAX(CASE WHEN provider.code='cophieu68' THEN daily.low_points END),
+                                MAX(CASE WHEN provider.code='vietstock' THEN daily.low_points END),
+                                MAX(daily.low_points)) AS low_points,
+                       COALESCE(MAX(CASE WHEN provider.code='hnx_statistics' THEN daily.close_points END),
+                                MAX(CASE WHEN provider.code='vietstock_index_history' THEN daily.close_points END),
+                                MAX(CASE WHEN provider.code='cophieu68' THEN daily.close_points END),
+                                MAX(CASE WHEN provider.code='vietstock' THEN daily.close_points END),
+                                MAX(daily.close_points)) AS close_points,
+                       COALESCE(MAX(CASE WHEN provider.code='hnx_statistics' THEN daily.change_points END),
+                                MAX(CASE WHEN provider.code='vietstock_index_history' THEN daily.change_points END),
+                                MAX(CASE WHEN provider.code='cophieu68' THEN daily.change_points END),
+                                MAX(CASE WHEN provider.code='vietstock' THEN daily.change_points END),
+                                MAX(daily.change_points)) AS change_points,
+                       COALESCE(MAX(CASE WHEN provider.code='hnx_statistics' THEN daily.change_percent END),
+                                MAX(CASE WHEN provider.code='vietstock_index_history' THEN daily.change_percent END),
+                                MAX(CASE WHEN provider.code='cophieu68' THEN daily.change_percent END),
+                                MAX(CASE WHEN provider.code='vietstock' THEN daily.change_percent END),
+                                MAX(daily.change_percent)) AS change_percent,
+                       COALESCE(MAX(CASE WHEN provider.code='vietstock_index_history' THEN daily.total_volume END),
+                                MAX(CASE WHEN provider.code='hnx_statistics' THEN daily.total_volume END),
+                                MAX(CASE WHEN provider.code='cophieu68' THEN daily.total_volume END),
+                                MAX(CASE WHEN provider.code='vietstock' THEN daily.total_volume END),
+                                MAX(daily.total_volume)) AS total_volume,
+                       COALESCE(MAX(CASE WHEN provider.code='hnx_statistics' THEN daily.turnover_vnd END),
+                                MAX(CASE WHEN provider.code='vietstock' THEN daily.turnover_vnd END),
+                                MAX(daily.turnover_vnd)) AS turnover_vnd,
+                       COALESCE(MAX(CASE WHEN provider.code='hnx_statistics' THEN daily.previous_close_points END),
+                                MAX(CASE WHEN provider.code='vietstock_index_history' THEN daily.previous_close_points END),
+                                MAX(CASE WHEN provider.code='cophieu68' THEN daily.previous_close_points END),
+                                MAX(CASE WHEN provider.code='vietstock' THEN daily.previous_close_points END),
+                                MAX(daily.previous_close_points)) AS previous_close_points,
+                       MAX(daily.advances_count) AS advances_count,
+                       MAX(daily.unchanged_count) AS unchanged_count,
+                       MAX(daily.declines_count) AS declines_count,
+                       MAX(daily.ceiling_count) AS ceiling_count,
+                       MAX(daily.floor_count) AS floor_count,
+                       MAX(daily.total_constituents) AS total_constituents,
+                       MAX(daily.total_trade_count) AS total_trade_count,
+                       MAX(daily.matched_volume) AS matched_volume,
+                       MAX(daily.matched_value_vnd) AS matched_value_vnd,
+                       MAX(daily.put_through_volume) AS put_through_volume,
+                       MAX(daily.put_through_value_vnd) AS put_through_value_vnd,
+                       MAX(daily.foreign_buy_volume) AS foreign_buy_volume,
+                       MAX(daily.foreign_sell_volume) AS foreign_sell_volume,
+                       MAX(daily.foreign_buy_value_vnd) AS foreign_buy_value_vnd,
+                       MAX(daily.foreign_sell_value_vnd) AS foreign_sell_value_vnd,
+                       COALESCE(MAX(CASE WHEN provider.code='hnx_statistics' THEN daily.source_url END),
+                                MAX(CASE WHEN provider.code='vietstock_index_history' THEN daily.source_url END),
+                                MAX(CASE WHEN provider.code='cophieu68' THEN daily.source_url END),
+                                MAX(CASE WHEN provider.code='vietstock' THEN daily.source_url END),
+                                MAX(daily.source_url)) AS source_url,
+                       CASE WHEN COUNT(DISTINCT provider.code) > 1 THEN 'merged_sources'
+                            ELSE MAX(daily.data_quality) END AS data_quality,
+                       MAX(daily.is_final) AS is_final
+                FROM market_index_prices_daily daily
+                JOIN market_indices idx ON idx.id=daily.index_id
+                JOIN market_providers provider ON provider.id=daily.provider_id
+                WHERE idx.is_active=1
+                GROUP BY idx.code, daily.trading_date
             """)).mappings().all()
         values = [dict(row) for row in rows]
         with self.target_engine.begin() as target:
