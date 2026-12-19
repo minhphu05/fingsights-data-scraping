@@ -1,0 +1,44 @@
+version: 1
+description: >-
+  Canonical catalog for Vietnamese equity market indices. Catalog entries are kept
+  even when a source does not currently provide their historical series.
+indexes:
+  - {code: VN-INDEX, name: VN-Index, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: benchmark, collection_status: history_available, hnx_report_name: null, aliases: [VNINDEX, ^vnindex]}
+  - {code: VN30-INDEX, name: VN30, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: benchmark, collection_status: history_available, hnx_report_name: VN30, aliases: [VN30]}
+  - {code: VN100, name: VN100, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: broad_market, collection_status: history_available, hnx_report_name: VN100, aliases: [VN100]}
+  - {code: VNALLSHARE, name: VNAllshare, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: broad_market, collection_status: catalog_only, hnx_report_name: null, aliases: [VNALLSHARE, VNALL]}
+  - {code: VNXALL-INDEX, name: VNX Allshare, exchange_code: HNX, family_code: VNX, index_kind: price, market_scope: broad_market, collection_status: catalog_only, hnx_report_name: null, aliases: [VNXALL]}
+  - {code: VNFIN-INDEX, name: VNFin, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: sector, collection_status: catalog_only, hnx_report_name: null, aliases: [VNFIN]}
+  - {code: VNMIDCAP, name: VNMidcap, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: size, collection_status: catalog_only, hnx_report_name: null, aliases: [VNMIDCAP, VNMID]}
+  - {code: VNSMALLCAP, name: VNSmallcap, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: size, collection_status: catalog_only, hnx_report_name: null, aliases: [VNSMALLCAP, VNSML]}
+  - {code: VNDIAMOND-INDEX, name: VNDiamond, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: strategy, collection_status: catalog_only, hnx_report_name: null, aliases: [VNDIAMOND]}
+  - {code: VNFINSELECT-INDEX, name: VNFinSelect, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: sector, collection_status: catalog_only, hnx_report_name: null, aliases: [VNFINSELECT]}
+  - {code: VNFINLEAD-INDEX, name: VNFinLead, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: sector, collection_status: catalog_only, hnx_report_name: null, aliases: [VNFINLEAD]}
+  - {code: VNCOND-INDEX, name: VNCons, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: sector, collection_status: catalog_only, hnx_report_name: null, aliases: [VNCOND]}
+  - {code: VNCONS-INDEX, name: VNCons, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: sector, collection_status: catalog_only, hnx_report_name: null, aliases: [VNCONS]}
+  - {code: VNENE-INDEX, name: VNEnergy, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: sector, collection_status: catalog_only, hnx_report_name: null, aliases: [VNENE]}
+  - {code: VNHEAL-INDEX, name: VNHealth, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: sector, collection_status: catalog_only, hnx_report_name: null, aliases: [VNHEAL]}
+  - {code: VNIND-INDEX, name: VNIndustrial, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: sector, collection_status: catalog_only, hnx_report_name: null, aliases: [VNIND]}
+  - {code: VNIT-INDEX, name: VNIT, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: sector, collection_status: catalog_only, hnx_report_name: null, aliases: [VNIT]}
+  - {code: VNMAT-INDEX, name: VNMaterials, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: sector, collection_status: catalog_only, hnx_report_name: null, aliases: [VNMAT]}
+  - {code: VNREAL-INDEX, name: VNRealEstate, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: sector, collection_status: catalog_only, hnx_report_name: null, aliases: [VNREAL]}
+  - {code: VNSI-INDEX, name: VNSI, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: strategy, collection_status: catalog_only, hnx_report_name: null, aliases: [VNSI]}
+  - {code: VNDIVIDEND-INDEX, name: VNDividend, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: strategy, collection_status: catalog_only, hnx_report_name: null, aliases: [VNDIVIDEND]}
+  - {code: VN50GROWTH-INDEX, name: VN50 Growth, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: strategy, collection_status: catalog_only, hnx_report_name: null, aliases: [VN50GROWTH]}
+  - {code: VNMITECH-INDEX, name: VNMITECH, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: sector, collection_status: catalog_only, hnx_report_name: null, aliases: [VNMITECH]}
+  - {code: VNSHINE-INDEX, name: VNSHINE, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: strategy, collection_status: catalog_only, hnx_report_name: null, aliases: [VNSHINE]}
+  - {code: VNPRIVGRO-INDEX, name: VNPRIVGRO, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: strategy, collection_status: catalog_only, hnx_report_name: null, aliases: [VNPRIVGRO]}
+  - {code: VNUTI-INDEX, name: VNUtilities, exchange_code: HOSE, family_code: HOSE, index_kind: price, market_scope: sector, collection_status: catalog_only, hnx_report_name: null, aliases: [VNUTI]}
+  - {code: VNX50, name: VNX50, exchange_code: HNX, family_code: VNX, index_kind: price, market_scope: broad_market, collection_status: history_available, hnx_report_name: VNX50, aliases: [VNX50]}
+  - {code: HNX-INDEX, name: HNX-Index, exchange_code: HNX, family_code: HNX, index_kind: price, market_scope: benchmark, collection_status: history_available, hnx_report_name: HNX Index, aliases: [HNXINDEX]}
+  - {code: HNX30-INDEX, name: HNX30, exchange_code: HNX, family_code: HNX, index_kind: price, market_scope: benchmark, collection_status: history_available, hnx_report_name: HNX30, aliases: [HNX30, ^hnx30]}
+  - {code: HNX30TRI, name: HNX30TRI, exchange_code: HNX, family_code: HNX, index_kind: total_return, market_scope: benchmark, collection_status: history_available, hnx_report_name: HNX30TRI, aliases: [HNX30TRI]}
+  - {code: HNX-CONSTRUCTION, name: Construction, exchange_code: HNX, family_code: HNX, index_kind: price, market_scope: sector, collection_status: history_available, hnx_report_name: Construction, aliases: []}
+  - {code: HNX-FINANCE, name: Finance, exchange_code: HNX, family_code: HNX, index_kind: price, market_scope: sector, collection_status: history_available, hnx_report_name: Finance, aliases: []}
+  - {code: HNX-LARGE, name: Large, exchange_code: HNX, family_code: HNX, index_kind: price, market_scope: size, collection_status: history_available, hnx_report_name: Large, aliases: []}
+  - {code: HNX-MANUFACTURE, name: Manufacture, exchange_code: HNX, family_code: HNX, index_kind: price, market_scope: sector, collection_status: history_available, hnx_report_name: Manufacture, aliases: []}
+  - {code: HNX-MID-SMALL, name: Mid/Small, exchange_code: HNX, family_code: HNX, index_kind: price, market_scope: size, collection_status: history_available, hnx_report_name: Mid/Small, aliases: []}
+  - {code: UPCOM-INDEX, name: UPCoM-Index, exchange_code: UPCOM, family_code: UPCOM, index_kind: price, market_scope: benchmark, collection_status: history_available, hnx_report_name: UPCoM Index, aliases: [UPCOMINDEX]}
+  - {code: UPCOM-LARGE-INDEX, name: UPCoM Large Index, exchange_code: UPCOM, family_code: UPCOM, index_kind: price, market_scope: size, collection_status: history_available, hnx_report_name: UPCOM Large Index, aliases: []}
+  - {code: UPCOM-MEDIUM-INDEX, name: UPCoM Medium Index, exchange_code: UPCOM, family_code: UPCOM, index_kind: price, market_scope: size, collection_status: history_available, hnx_report_name: UPCOM Medium Index, aliases: []}
+  - {code: UPCOM-SMALL-INDEX, name: UPCoM Small Index, exchange_code: UPCOM, family_code: UPCOM, index_kind: price, market_scope: size, collection_status: history_available, hnx_report_name: UPCOM Small Index, aliases: []}

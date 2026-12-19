@@ -1,0 +1,21 @@
+source_code: hnx_index_statistics
+name: HNX daily index statistics reports
+website: https://hnx.vn/en-gb/co-phieu-etfs/thong-ke-giao-dich.html
+timezone: Asia/Ho_Chi_Minh
+request_interval_seconds: 0.2
+timeout_seconds: 30
+report_url_template: https://owa.hnx.vn/ftp/THONGKEGIAODICH/{yyyymmdd}/INDEX/{yyyymmdd}_ID_Index_statistics.pdf
+coverage:
+  date_window: inclusive
+  report_covers_equity_indices: [HNX, HOSE benchmarks, UPCOM]
+  report_rows: 15
+  trading_volume_and_value_scope: round_lot_order_matching_only
+  unavailable_report_statuses: [403, 404]
+storage:
+  database: finsights_market_data
+  daily_table: market_index_prices_daily
+  metrics_table: market_index_metrics_daily
+validation:
+  validate_date_from_report_title_when_present: true
+  reject_close_missing: true
+  preserve_original_pdf_sha256: true

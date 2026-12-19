@@ -35,6 +35,16 @@ SOURCE_CONFIGS: Dict[str, Dict[str, Any]] = {
         "op_name": "collect_cophieu68_market",
         "config_builder": lambda start, end, mode: {"start_date": start, "end_date": end},
     },
+    "hnx_indices": {
+        "job_name": "hnx_index_statistics_job",
+        "op_name": "collect_hnx_index_statistics",
+        "config_builder": lambda start, end, mode: {"start_date": start, "end_date": end},
+    },
+    "cophieu68_indices": {
+        "job_name": "cophieu68_index_history_job",
+        "op_name": "collect_cophieu68_indices",
+        "config_builder": lambda start, end, mode: {"start_date": start, "end_date": end},
+    },
     "thanhnien": {
         "job_name": "thanhnien_news_job",
         "op_name": "collect_configured_news",

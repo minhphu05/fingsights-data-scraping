@@ -181,7 +181,8 @@ class MarketReadModelPublisher:
                     COALESCE((SELECT snap.observed_at FROM market_index_snapshots snap
                               WHERE snap.index_id=idx.id ORDER BY snap.observed_at DESC, snap.captured_at DESC LIMIT 1),
                              (SELECT TIMESTAMP(daily.trading_date) FROM market_index_prices_daily daily
-                              WHERE daily.index_id=idx.id ORDER BY daily.trading_date DESC, daily.updated_at DESC, daily.id DESC LIMIT 1)) AS quoted_at
+                              WHERE daily.index_id=idx.id ORDER BY daily.trading_date DESC, daily.updated_at DESC, daily.id DESC LIMIT 1)) AS quoted_at,
+                    idx.family_code, idx.index_kind, idx.market_scope, idx.collection_status
                 FROM market_indices idx
                 LEFT JOIN market_exchanges exchange ON exchange.id=idx.exchange_id
                 WHERE idx.is_active=1
@@ -200,11 +201,15 @@ class MarketReadModelPublisher:
             if values:
                 target.execute(text("""
                     INSERT INTO market_indices
-                        (symbol, name, value, change_value, change_percent, exchange, volume, quoted_at)
-                    VALUES (:symbol, :name, :value, :change_value, :change_percent, :exchange, :volume, :quoted_at)
+                        (symbol, name, value, change_value, change_percent, exchange, volume, quoted_at,
+                         family_code, index_kind, market_scope, collection_status)
+                    VALUES (:symbol, :name, :value, :change_value, :change_percent, :exchange, :volume, :quoted_at,
+                            :family_code, :index_kind, :market_scope, :collection_status)
                     ON DUPLICATE KEY UPDATE name=VALUES(name), value=VALUES(value),
                         change_value=VALUES(change_value), change_percent=VALUES(change_percent),
-                        exchange=VALUES(exchange), volume=VALUES(volume), quoted_at=VALUES(quoted_at)
+                        exchange=VALUES(exchange), volume=VALUES(volume), quoted_at=VALUES(quoted_at),
+                        family_code=VALUES(family_code), index_kind=VALUES(index_kind),
+                        market_scope=VALUES(market_scope), collection_status=VALUES(collection_status)
                 """), values)
         return len(values)
 
@@ -212,11 +217,23 @@ class MarketReadModelPublisher:
         with self.market_engine.connect() as source:
             rows = source.execute(text("""
                 SELECT code AS symbol, trading_date, open_points, high_points, low_points,
-                       close_points, change_points, change_percent, total_volume, turnover_vnd
+                       close_points, change_points, change_percent, total_volume, turnover_vnd,
+                       previous_close_points, advances_count, unchanged_count, declines_count,
+                       ceiling_count, floor_count, total_constituents, total_trade_count,
+                       matched_volume, matched_value_vnd, put_through_volume, put_through_value_vnd,
+                       foreign_buy_volume, foreign_sell_volume, foreign_buy_value_vnd, foreign_sell_value_vnd,
+                       source_url, data_quality, is_final
                 FROM (
                     SELECT idx.code, daily.trading_date, daily.open_points, daily.high_points,
                            daily.low_points, daily.close_points, daily.change_points,
                            daily.change_percent, daily.total_volume, daily.turnover_vnd,
+                           daily.previous_close_points, daily.advances_count, daily.unchanged_count,
+                           daily.declines_count, daily.ceiling_count, daily.floor_count,
+                           daily.total_constituents, daily.total_trade_count, daily.matched_volume,
+                           daily.matched_value_vnd, daily.put_through_volume, daily.put_through_value_vnd,
+                           daily.foreign_buy_volume, daily.foreign_sell_volume,
+                           daily.foreign_buy_value_vnd, daily.foreign_sell_value_vnd,
+                           daily.source_url, daily.data_quality, daily.is_final,
                            ROW_NUMBER() OVER (PARTITION BY daily.index_id, daily.trading_date
                              ORDER BY daily.updated_at DESC, daily.id DESC) AS rn
                     FROM market_index_prices_daily daily
@@ -230,13 +247,31 @@ class MarketReadModelPublisher:
                 target.execute(text("""
                     INSERT INTO market_index_candles
                         (symbol, candle_at, open_value, high_value, low_value, close_value,
-                         change_value, change_percent, volume, turnover)
+                         change_value, change_percent, volume, turnover, previous_close_points,
+                         advances_count, unchanged_count, declines_count, ceiling_count, floor_count,
+                         total_constituents, total_trade_count, matched_volume, matched_value_vnd,
+                         put_through_volume, put_through_value_vnd, foreign_buy_volume, foreign_sell_volume,
+                         foreign_buy_value_vnd, foreign_sell_value_vnd, source_url, data_quality, is_final)
                     VALUES (:symbol, :trading_date, :open_points, :high_points, :low_points,
-                            :close_points, :change_points, :change_percent, :total_volume, :turnover_vnd)
+                            :close_points, :change_points, :change_percent, :total_volume, :turnover_vnd,
+                            :previous_close_points, :advances_count, :unchanged_count, :declines_count,
+                            :ceiling_count, :floor_count, :total_constituents, :total_trade_count,
+                            :matched_volume, :matched_value_vnd, :put_through_volume, :put_through_value_vnd,
+                            :foreign_buy_volume, :foreign_sell_volume, :foreign_buy_value_vnd,
+                            :foreign_sell_value_vnd, :source_url, :data_quality, :is_final)
                     ON DUPLICATE KEY UPDATE open_value=VALUES(open_value), high_value=VALUES(high_value),
                         low_value=VALUES(low_value), close_value=VALUES(close_value),
                         change_value=VALUES(change_value), change_percent=VALUES(change_percent),
-                        volume=VALUES(volume), turnover=VALUES(turnover)
+                        volume=VALUES(volume), turnover=VALUES(turnover),
+                        previous_close_points=VALUES(previous_close_points), advances_count=VALUES(advances_count),
+                        unchanged_count=VALUES(unchanged_count), declines_count=VALUES(declines_count),
+                        ceiling_count=VALUES(ceiling_count), floor_count=VALUES(floor_count),
+                        total_constituents=VALUES(total_constituents), total_trade_count=VALUES(total_trade_count),
+                        matched_volume=VALUES(matched_volume), matched_value_vnd=VALUES(matched_value_vnd),
+                        put_through_volume=VALUES(put_through_volume), put_through_value_vnd=VALUES(put_through_value_vnd),
+                        foreign_buy_volume=VALUES(foreign_buy_volume), foreign_sell_volume=VALUES(foreign_sell_volume),
+                        foreign_buy_value_vnd=VALUES(foreign_buy_value_vnd), foreign_sell_value_vnd=VALUES(foreign_sell_value_vnd),
+                        source_url=VALUES(source_url), data_quality=VALUES(data_quality), is_final=VALUES(is_final)
                 """), values)
         return len(values)
 

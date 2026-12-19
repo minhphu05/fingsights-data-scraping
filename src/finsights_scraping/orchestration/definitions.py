@@ -19,7 +19,9 @@ from ..sources.disclosures import (
     InvestorRelationsClient,
     build_client as build_disclosure_client,
 )
-from ..sources.market import CoPhieu68Client, VietstockHistoryClient, VietstockPublicBoardClient
+from ..sources.market import (
+    CoPhieu68Client, HnxIndexStatisticsClient, VietstockHistoryClient, VietstockPublicBoardClient,
+)
 from ..sources.news import (
     BaoMoiClient,
     CafeFClient,
@@ -653,6 +655,100 @@ def collect_vietstock_market(context):
         market_writer.engine.dispose()
 
 
+@op(config_schema={
+    "start_date": Field(String, is_required=False, description="Inclusive HNX report start date YYYY-MM-DD (defaults to today)"),
+    "end_date": Field(String, is_required=False, description="Inclusive HNX report end date YYYY-MM-DD (defaults to today)"),
+})
+def collect_hnx_index_statistics(context):
+    source_config = _yaml(CONFIG_DIR / "sources/market/hnx-index-statistics.yaml")
+    universe = _yaml(CONFIG_DIR / "reference/market-index-universe.yaml").get("indexes", [])
+    window = _window(context.op_config, source_config.get("timezone", "Asia/Ho_Chi_Minh"))
+    client = HnxIndexStatisticsClient(source_config, universe)
+    market_writer = Node2MarketWriter()
+    audit = ScrapeAuditWriter()
+    run_row_id = audit.start_run(
+        source_code=source_config["source_code"], source_kind="market_index",
+        display_name=source_config["name"], base_url=source_config["website"],
+        dagster_run_id=context.run_id, job_name="hnx_index_statistics_job",
+        start_date=window.start_date, end_date=window.end_date,
+        config={"report_window": [window.start_date.isoformat(), window.end_date.isoformat()],
+                "canonical_index_count": len(universe), "report_index_count": 15},
+    )
+    try:
+        catalog_count = market_writer.persist_index_catalog(universe)
+        records = client.collect(window)
+        persisted = market_writer.persist_records(records)
+        audit.save_items(run_row_id, source_config["source_code"], records)
+        audit.save_attempts(run_row_id, source_config["source_code"], client.fetch_attempts)
+        returned_dates = sorted({record.trade_date.isoformat() for record in records})
+        report_summary = {
+            "catalog_indices": catalog_count,
+            "records": len(records),
+            "indices_with_history": len({record.symbol_or_index for record in records}),
+            "report_dates": len(returned_dates),
+            "first_report_date": returned_dates[0] if returned_dates else None,
+            "last_report_date": returned_dates[-1] if returned_dates else None,
+            "weekdays_without_report": client.no_report_dates,
+        }
+        audit.finish_run(run_row_id, "SUCCESS", discovered=len(records), persisted=persisted)
+        context.log.info(f"HNX index report collection complete: {json.dumps(report_summary, ensure_ascii=False)}")
+        return report_summary
+    except Exception as exc:
+        audit.save_attempts(run_row_id, source_config["source_code"], client.fetch_attempts)
+        audit.finish_run(run_row_id, "FAILED", discovered=0, persisted=0, failed=1, error=str(exc)[:4000])
+        raise
+    finally:
+        market_writer.engine.dispose()
+
+
+@op(config_schema={
+    "start_date": Field(String, is_required=False, description="Inclusive CoPhieu68 index history start date YYYY-MM-DD (defaults to today)"),
+    "end_date": Field(String, is_required=False, description="Inclusive CoPhieu68 index history end date YYYY-MM-DD (defaults to today)"),
+})
+def collect_cophieu68_indices(context):
+    source_config = _yaml(CONFIG_DIR / "sources/market/cophieu68-index.yaml")
+    universe = _yaml(CONFIG_DIR / "reference/market-index-universe.yaml").get("indexes", [])
+    universe_by_code = {str(item["code"]).upper(): item for item in universe}
+    index_definitions = [
+        {**universe_by_code[str(item["code"]).upper()], **item}
+        for item in source_config.get("indexes", [])
+        if str(item["code"]).upper() in universe_by_code
+    ]
+    window = _window(context.op_config, source_config.get("timezone", "Asia/Ho_Chi_Minh"))
+    client = CoPhieu68Client(source_config)
+    market_writer = Node2MarketWriter()
+    audit = ScrapeAuditWriter()
+    run_row_id = audit.start_run(
+        source_code=source_config["source_code"], source_kind="market_index",
+        display_name=source_config["name"], base_url=source_config["website"],
+        dagster_run_id=context.run_id, job_name="cophieu68_index_history_job",
+        start_date=window.start_date, end_date=window.end_date,
+        config={"index_codes": [item["code"] for item in index_definitions],
+                "date_window": [window.start_date.isoformat(), window.end_date.isoformat()]},
+    )
+    try:
+        catalog_count = market_writer.persist_index_catalog(universe)
+        records = client.collect_indices(window, index_definitions)
+        persisted = market_writer.persist_records(records)
+        audit.save_items(run_row_id, source_config["source_code"], records)
+        audit.save_attempts(run_row_id, source_config["source_code"], client.fetch_attempts)
+        dates = sorted({record.trade_date.isoformat() for record in records})
+        result = {
+            "catalog_indices": catalog_count, "records": len(records),
+            "indices_with_history": len({record.symbol_or_index for record in records}),
+            "first_date": dates[0] if dates else None, "last_date": dates[-1] if dates else None,
+        }
+        audit.finish_run(run_row_id, "SUCCESS", discovered=len(records), persisted=persisted)
+        context.log.info(f"CoPhieu68 index-history collection complete: {json.dumps(result, ensure_ascii=False)}")
+        return result
+    except Exception as exc:
+        audit.save_attempts(run_row_id, source_config["source_code"], client.fetch_attempts)
+        audit.finish_run(run_row_id, "FAILED", discovered=0, persisted=0, failed=1, error=str(exc)[:4000])
+        raise
+    finally:
+        market_writer.engine.dispose()
+
+
 @op
 def project_market_read_model(context):
     publisher = MarketReadModelPublisher()
@@ -982,6 +1078,16 @@ def vietstock_market_job():
     collect_vietstock_market()
 
 
+@job(name="hnx_index_statistics_job", tags=_pod_tags("hnx-index-statistics", "768Mi"), description="Historical daily OHLC, returns, volume and traded value for the HNX index-report universe.")
+def hnx_index_statistics_job():
+    collect_hnx_index_statistics()
+
+
+@job(name="cophieu68_index_history_job", tags=_pod_tags("cophieu68-index", "512Mi"), description="Supplementary public VN-Index and HNX30 daily history from CoPhieu68.")
+def cophieu68_index_history_job():
+    collect_cophieu68_indices()
+
+
 @job(name="market_read_model_projection_job", tags=_pod_tags("market-read-model", "1Gi"), description="Project canonical market and financial news data into the finsights_market API read model.")
 def market_read_model_projection_job():
     project_market_read_model()
@@ -1233,7 +1339,7 @@ def vietstock_eod_schedule(context):
 
 @schedule(
     job=market_read_model_projection_job,
-    cron_schedule="30 18 * * 1-5",
+    cron_schedule="30 19 * * 1-5",
     execution_timezone="Asia/Ho_Chi_Minh",
     name="market_read_model_projection_schedule",
 )
@@ -1255,6 +1361,32 @@ def cophieu68_daily_schedule(context):
     })
 
 
+@schedule(
+    job=cophieu68_index_history_job,
+    cron_schedule="45 17 * * 1-5",
+    execution_timezone="Asia/Ho_Chi_Minh",
+    name="cophieu68_index_daily_schedule",
+)
+def cophieu68_index_daily_schedule(context):
+    run_day = context.scheduled_execution_time.astimezone(LOCAL_TZ).date().isoformat()
+    return RunRequest(run_key=f"cophieu68-index-{run_day}", run_config={
+        "ops": {"collect_cophieu68_indices": {"config": {"start_date": run_day, "end_date": run_day}}}
+    })
+
+
+@schedule(
+    job=hnx_index_statistics_job,
+    cron_schedule="30 18 * * 1-5",
+    execution_timezone="Asia/Ho_Chi_Minh",
+    name="hnx_index_statistics_daily_schedule",
+)
+def hnx_index_statistics_schedule(context):
+    run_day = context.scheduled_execution_time.astimezone(LOCAL_TZ).date().isoformat()
+    return RunRequest(run_key=f"hnx-index-statistics-{run_day}", run_config={
+        "ops": {"collect_hnx_index_statistics": {"config": {"start_date": run_day, "end_date": run_day}}}
+    })
+
+
 defs = Definitions(
     jobs=[
         cafef_news_job,
@@ -1262,6 +1394,8 @@ defs = Definitions(
         vietstock_market_job,
         market_read_model_projection_job,
         cophieu68_market_job,
+        hnx_index_statistics_job,
+        cophieu68_index_history_job,
         financial_news_job,
         news_quality_backfill_job,
         *configured_news_jobs.values(),
@@ -1275,6 +1409,8 @@ defs = Definitions(
         vietstock_eod_schedule,
         market_read_model_projection_schedule,
         cophieu68_daily_schedule,
+        hnx_index_statistics_schedule,
+        cophieu68_index_daily_schedule,
         *configured_news_schedules.values(),
         *official_disclosure_schedules.values(),
         *investor_relations_schedules.values(),

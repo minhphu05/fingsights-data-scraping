@@ -1,0 +1,18 @@
+source_code: cophieu68_index_history
+name: CoPhieu68 public index history
+website: https://cophieu68.vn/quote/history.php
+timezone: Asia/Ho_Chi_Minh
+request_interval_seconds: 0.5
+retry_attempts: 3
+max_history_pages: 250
+indexes:
+  - {code: VN-INDEX, provider_index_code: '^vnindex', provider_index_name: VN-Index}
+  - {code: HNX30-INDEX, provider_index_code: '^hnx30', provider_index_name: HNX30}
+coverage:
+  date_window: inclusive
+  metrics_from_source: [open_points, high_points, low_points, close_points, total_volume]
+  derived_metrics: [previous_close_points, change_points, change_percent]
+validation:
+  reject_rows_outside_requested_date_window: true
+  require_history_to_cross_requested_start_date: true
+  do_not_infer_turnover_from_foreign_value_columns: true

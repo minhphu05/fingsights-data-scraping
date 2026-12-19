@@ -68,6 +68,139 @@ class CoPhieu68Client:
             raise RuntimeError("CoPhieu68 returned no valid market or financial records")
         return market_records, [period for period in period_records.values() if period.values]
 
+    def collect_indices(
+        self, window: DateWindow, indices: list[dict[str, Any]]
+    ) -> list[MarketRecord]:
+        """Collect index OHLC and volume history where the public history page exposes it."""
+        if not indices:
+            raise ValueError("No CoPhieu68 index aliases are configured")
+        headers = {
+            "User-Agent": "FinsightsDataCollector/1.0",
+            "Accept": "text/html,application/xhtml+xml",
+            "Accept-Language": "vi,en;q=0.8",
+        }
+        records: list[MarketRecord] = []
+        errors: dict[str, str] = {}
+        with httpx.Client(timeout=httpx.Timeout(35.0, connect=12.0), follow_redirects=True, headers=headers) as client:
+            self._client = client
+            for definition in indices:
+                try:
+                    records.extend(self._collect_index_history(window, definition))
+                except Exception as exc:
+                    code = str(definition.get("code") or definition.get("provider_index_code"))
+                    errors[code] = f"{type(exc).__name__}: {str(exc)[:1000]}"
+            self._client = None
+        if errors:
+            raise RuntimeError(f"CoPhieu68 index history errors: {errors}")
+        if not records and window.start_date != window.end_date:
+            raise RuntimeError(f"CoPhieu68 returned no index rows for {window.start_date}..{window.end_date}")
+        return records
+
+    def _collect_index_history(self, window: DateWindow, definition: dict[str, Any]) -> list[MarketRecord]:
+        provider_code = str(definition["provider_index_code"])
+        all_rows: dict[date, dict[str, Any]] = {}
+        crossed_start = False
+        for page in range(1, self.max_history_pages + 1):
+            params = {"id": provider_code}
+            if page > 1:
+                params["cP"] = page
+            response = self._request(self.HISTORY_URL, params=params, resource_kind="index_history", page_number=page)
+            soup = BeautifulSoup(response.text, "lxml")
+            table = soup.find("table", id="history")
+            if table is None:
+                raise CoPhieu68ParseError(f"{provider_code} page {page}: missing table#history")
+            page_dates: list[date] = []
+            for row in table.select("tr"):
+                cells = [cell.get_text(" ", strip=True) for cell in row.select("th,td")]
+                if len(cells) < 6:
+                    continue
+                try:
+                    trade_date = datetime.strptime(cells[0].strip(), "%d/%m/%Y").date()
+                except ValueError:
+                    continue
+                page_dates.append(trade_date)
+                if trade_date in all_rows:
+                    continue
+                close = _parse_decimal(cells[1])
+                volume = _parse_integer(cells[2])
+                opened = _parse_decimal(cells[3])
+                high = _parse_decimal(cells[4])
+                low = _parse_decimal(cells[5])
+                if close is None:
+                    continue
+                # CoPhieu68 currently publishes zero placeholders for index OHLC
+                # on some historic rows; keep those fields NULL instead of drawing
+                # false zero-value candles.
+                opened = opened if opened is not None and opened > 0 else None
+                high = high if high is not None and high > 0 else None
+                low = low if low is not None and low > 0 else None
+                all_rows[trade_date] = {
+                    "close": close, "volume": volume, "open": opened,
+                    "high": high, "low": low, "cells": cells, "url": str(response.url),
+                }
+            if not page_dates:
+                raise CoPhieu68ParseError(f"{provider_code} page {page}: no dated rows in table#history")
+            if min(page_dates) < window.start_date:
+                crossed_start = True
+                break
+            if len(page_dates) < 2:
+                break
+        else:
+            raise RuntimeError(f"{provider_code}: reached max_history_pages={self.max_history_pages} before {window.start_date}")
+        if not crossed_start and all_rows and min(all_rows) > window.start_date:
+            raise RuntimeError(f"{provider_code}: provider history did not reach requested start date {window.start_date}")
+
+        records: list[MarketRecord] = []
+        ordered_dates = sorted(all_rows)
+        previous_by_date = {current: ordered_dates[index - 1] for index, current in enumerate(ordered_dates) if index}
+        for trade_date in ordered_dates:
+            if not window.start_date <= trade_date <= window.end_date:
+                continue
+            row = all_rows[trade_date]
+            previous_date = previous_by_date.get(trade_date)
+            previous_close = all_rows[previous_date]["close"] if previous_date else None
+            change = row["close"] - previous_close if previous_close is not None else None
+            change_percent = (change / previous_close * Decimal(100)) if change is not None and previous_close else None
+            code = str(definition["code"]).upper()
+            values = {
+                "open_points": row["open"], "high_points": row["high"], "low_points": row["low"],
+                "previous_close_points": previous_close, "close_points": row["close"],
+                "change_points": change, "change_percent": change_percent,
+                "total_volume": row["volume"],
+            }
+            metrics = {
+                name: {"value": value, "unit": "shares" if name == "total_volume" else ("percent" if name == "change_percent" else "points"),
+                      "label": name.replace("_", " ").title(),
+                      "origin": "derived" if name in {"change_points", "change_percent", "previous_close_points"} else "source"}
+                for name, value in values.items() if value is not None
+            }
+            fields = {
+                "daily_only": True, "is_final": True,
+                "data_quality": "source_reported" if all(value is not None for value in (row["open"], row["high"], row["low"])) else "source_partial_ohlc",
+                "index_name": definition.get("name") or code,
+                "exchange_code": definition.get("exchange_code"),
+                "family_code": definition.get("family_code"),
+                "index_kind": definition.get("index_kind", "price"),
+                "market_scope": definition.get("market_scope"),
+                "collection_status": "history_available",
+                "provider_index_code": provider_code,
+                "provider_index_name": definition.get("provider_index_name") or provider_code,
+                "index_value": row["close"], "open_points": row["open"], "high_points": row["high"],
+                "low_points": row["low"], "previous_close_points": previous_close,
+                "change_points": change, "change_percent": change_percent,
+                "total_volume": row["volume"], "metrics": metrics, "source_url": row["url"],
+            }
+            records.append(MarketRecord(
+                kind="index", provider_code="cophieu68", trade_date=trade_date,
+                symbol_or_index=code, observed_at=datetime.combine(trade_date, time(15, 0), self.TIMEZONE),
+                fields=fields,
+                raw_payload={"source_url": row["url"], "provider_index_code": provider_code,
+                             "source_row": row["cells"], "change_is_derived_from_previous_close": True},
+            ))
+        if not records and window.start_date != window.end_date:
+            raise CoPhieu68ParseError(f"{provider_code}: no index rows in requested date window")
+        return records
+
     def _request(self, url: str, *, params: dict[str, Any], resource_kind: str, page_number: int | None = None) -> httpx.Response:
         if self._client is None:
             raise RuntimeError("CoPhieu68 HTTP client is not initialized")

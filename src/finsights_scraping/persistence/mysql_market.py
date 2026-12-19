@@ -24,6 +24,12 @@ QUOTE_COLUMNS = {
     "foreign_buy_volume", "foreign_sell_volume", "total_turnover_vnd", "market_state", "is_delayed",
 }
 INDEX_COLUMNS = {"index_value", "change_points", "change_percent", "total_volume", "turnover_vnd"}
+INDEX_SNAPSHOT_NUMERIC_FIELDS = INDEX_COLUMNS | {
+    "advances_count", "unchanged_count", "declines_count", "ceiling_count", "floor_count",
+    "total_constituents", "total_trade_count", "matched_volume", "matched_value_vnd",
+    "put_through_volume", "put_through_value_vnd", "foreign_buy_volume", "foreign_sell_volume",
+    "foreign_buy_value_vnd", "foreign_sell_value_vnd",
+}
 NUMERIC_COLUMNS = QUOTE_COLUMNS - {"market_state", "is_delayed"}
 DAILY_QUOTE_NUMERIC_FIELDS = {
     "open_price_vnd", "high_price_vnd", "low_price_vnd", "adjusted_close_vnd",
@@ -32,7 +38,11 @@ DAILY_QUOTE_NUMERIC_FIELDS = {
 }
 DAILY_INDEX_NUMERIC_FIELDS = {
     "open_points", "high_points", "low_points", "change_points", "change_percent",
-    "total_volume", "turnover_vnd",
+    "total_volume", "turnover_vnd", "previous_close_points", "advances_count",
+    "unchanged_count", "declines_count", "ceiling_count", "floor_count",
+    "total_constituents", "total_trade_count", "matched_volume", "matched_value_vnd",
+    "put_through_volume", "put_through_value_vnd", "foreign_buy_volume",
+    "foreign_sell_volume", "foreign_buy_value_vnd", "foreign_sell_value_vnd",
 }
 
 
@@ -148,6 +158,40 @@ class Node2MarketWriter:
                 })
         return {"securities": len(securities), "indices": len(indices)}
 
+    def persist_index_catalog(self, indices: list[dict]) -> int:
+        """Upsert canonical stock-index definitions from the checked-in YAML catalog."""
+        with self.engine.begin() as connection:
+            for index in indices:
+                exchange_code = str(index.get("exchange_code") or "").upper()
+                exchange_id = self._ensure_exchange(connection, exchange_code) if exchange_code else None
+                values = {
+                    "code": str(index["code"]).strip().upper(),
+                    "name": str(index["name"]).strip(),
+                    "exchange_id": exchange_id,
+                    "family_code": index.get("family_code"),
+                    "index_kind": index.get("index_kind") or "price",
+                    "market_scope": index.get("market_scope"),
+                    "methodology": index.get("methodology"),
+                    "methodology_url": index.get("methodology_url"),
+                    "is_total_return": str(index.get("index_kind", "price")).casefold() == "total_return",
+                    "collection_status": index.get("collection_status") or "catalog_only",
+                }
+                connection.execute(text("""
+                    INSERT INTO market_indices
+                        (code, name, exchange_id, currency, is_active, family_code, index_kind,
+                         market_scope, methodology, methodology_url, is_total_return, collection_status)
+                    VALUES
+                        (:code, :name, :exchange_id, 'VND', 1, :family_code, :index_kind,
+                         :market_scope, :methodology, :methodology_url, :is_total_return, :collection_status)
+                    ON DUPLICATE KEY UPDATE
+                        name=VALUES(name), exchange_id=VALUES(exchange_id), is_active=1,
+                        family_code=VALUES(family_code), index_kind=VALUES(index_kind),
+                        market_scope=VALUES(market_scope), methodology=COALESCE(VALUES(methodology), methodology),
+                        methodology_url=COALESCE(VALUES(methodology_url), methodology_url),
+                        is_total_return=VALUES(is_total_return), collection_status=VALUES(collection_status)
+                """), values)
+        return len(indices)
+
     def persist_daily_history(self, records: list[MarketRecord]) -> int:
         """Bulk-persist historical daily rows and source snapshots with two executemany calls."""
         if not records:
@@ -241,6 +285,7 @@ class Node2MarketWriter:
             "vietstock": ("Vietstock Public Board", "https://banggia.vietstock.vn/", "public_board", "Vietstock"),
             "vietstock_market": ("Vietstock", "https://banggia.vietstock.vn/", "public_board", "Vietstock"),
             "cophieu68": ("CoPhieu68", "https://cophieu68.vn/", "public_site", "CoPhieu68"),
+            "hnx_statistics": ("Hanoi Stock Exchange index reports", "https://hnx.vn/en-gb/co-phieu-etfs/thong-ke-giao-dich.html", "public_report", "Hanoi Stock Exchange"),
         }
         if provider_code in known_providers:
             name, url, license_type, attr = known_providers[provider_code]
@@ -364,43 +409,56 @@ class Node2MarketWriter:
         self, connection, record: MarketRecord, *, persist_snapshot: bool = True
     ) -> tuple[int, int]:
         provider_id = self._provider_id(connection, record.provider_code)
+        fields = record.fields
+        exchange_code = str(fields.get("exchange_code") or "").upper()
+        exchange_id = self._ensure_exchange(connection, exchange_code) if exchange_code else None
+        index_name = str(fields.get("index_name") or record.symbol_or_index)
+        collection_status = str(fields.get("collection_status") or "history_available")
+        connection.execute(text("""
+            INSERT INTO market_indices
+                (code, name, exchange_id, currency, is_active, family_code, index_kind, market_scope,
+                 is_total_return, collection_status)
+            VALUES (:code, :name, :exchange_id, 'VND', 1, :family_code, :index_kind, :market_scope,
+                    :is_total_return, :collection_status)
+            ON DUPLICATE KEY UPDATE name=VALUES(name), exchange_id=COALESCE(VALUES(exchange_id), exchange_id),
+                family_code=COALESCE(VALUES(family_code), family_code), index_kind=VALUES(index_kind),
+                market_scope=COALESCE(VALUES(market_scope), market_scope),
+                is_total_return=VALUES(is_total_return), collection_status=VALUES(collection_status),
+                is_active=1
+        """), {
+            "code": record.symbol_or_index, "name": index_name, "exchange_id": exchange_id,
+            "family_code": fields.get("family_code"), "index_kind": fields.get("index_kind") or "price",
+            "market_scope": fields.get("market_scope"),
+            "is_total_return": str(fields.get("index_kind", "price")).casefold() == "total_return",
+            "collection_status": collection_status,
+        })
         index_id = connection.execute(text(
             "SELECT id FROM market_indices WHERE code=:code AND is_active=1"
         ), {"code": record.symbol_or_index}).scalar_one_or_none()
         if index_id is None:
-            index_names = {
-                "VN-INDEX": ("VN-Index", "HOSE"),
-                "VNINDEX": ("VN-Index", "HOSE"),
-                "VN30": ("VN30", "HOSE"),
-                "VN30-INDEX": ("VN30", "HOSE"),
-                "VNALLSHARE": ("VNAllshare", "HOSE"),
-                "VNMIDCAP": ("VNMidcap", "HOSE"),
-                "VN100": ("VN100", "HOSE"),
-                "VNSMALLCAP": ("VNSmallcap", "HOSE"),
-                "HNX-INDEX": ("HNX-Index", "HNX"),
-                "HNX30": ("HNX30", "HNX"),
-                "HNX30-INDEX": ("HNX30", "HNX"),
-                "HNX30TRI": ("HNX30TRI", "HNX"),
-                "UPCOM-INDEX": ("UPCoM-Index", "UPCOM"),
-                "UPCOM-LARGE-INDEX": ("UPCoM Large Index", "UPCOM"),
-                "UPCOM-MEDIUM-INDEX": ("UPCoM Medium Index", "UPCOM"),
-                "UPCOM-SMALL-INDEX": ("UPCoM Small Index", "UPCOM"),
-            }
-            name, exchange_code = index_names.get(record.symbol_or_index, (record.symbol_or_index, ""))
-            exchange_id = self._ensure_exchange(connection, exchange_code) if exchange_code else None
-            result = connection.execute(text("""
-                INSERT INTO market_indices (code, name, exchange_id, currency, is_active)
-                VALUES (:code, :name, :exchange_id, 'VND', 1)
-                ON DUPLICATE KEY UPDATE name=VALUES(name), exchange_id=VALUES(exchange_id), is_active=1
-            """), {"code": record.symbol_or_index, "name": name, "exchange_id": exchange_id})
-            index_id = result.lastrowid
-            if not index_id:
-                index_id = connection.execute(text(
-                    "SELECT id FROM market_indices WHERE code=:code"
-                ), {"code": record.symbol_or_index}).scalar_one()
+            index_id = connection.execute(text(
+                "SELECT id FROM market_indices WHERE code=:code"
+            ), {"code": record.symbol_or_index}).scalar_one()
+        provider_index_code = str(fields.get("provider_index_code") or record.symbol_or_index)
+        connection.execute(text("""
+            INSERT INTO market_index_provider_codes
+                (provider_id, provider_index_code, index_id, provider_index_name, is_active, metadata_json)
+            VALUES (:provider_id, :provider_index_code, :index_id, :provider_index_name, 1, :metadata)
+            ON DUPLICATE KEY UPDATE index_id=VALUES(index_id),
+                provider_index_name=COALESCE(VALUES(provider_index_name), provider_index_name),
+                is_active=1, metadata_json=COALESCE(VALUES(metadata_json), metadata_json)
+        """), {
+            "provider_id": provider_id, "provider_index_code": provider_index_code,
+            "index_id": int(index_id), "provider_index_name": fields.get("provider_index_name"),
+            "metadata": json.dumps({"source_code": record.provider_code}, ensure_ascii=False),
+        })
         if not persist_snapshot:
             return int(index_id), provider_id
-        fields = {key: _decimal_or_raw(value) for key, value in record.fields.items() if key in INDEX_COLUMNS}
+        fields = {
+            key: _decimal_or_raw(value)
+            for key, value in record.fields.items()
+            if key in INDEX_SNAPSHOT_NUMERIC_FIELDS
+        }
         params = {"index_id": int(index_id), "provider_id": provider_id,
                   "observed_at": record.observed_at.astimezone(timezone.utc).replace(tzinfo=None),
                   "raw_fields_json": json.dumps(record.raw_payload, ensure_ascii=False, default=str)}
@@ -476,6 +534,13 @@ class Node2MarketWriter:
             if column in values:
                 columns.append(column)
                 params[column] = values[column]
+        params.update({
+            "source_url": record.fields.get("source_url") or record.raw_payload.get("source_url"),
+            "raw_fields_json": json.dumps(record.raw_payload, ensure_ascii=False, default=str),
+            "data_quality": record.fields.get("data_quality") or "source_reported",
+            "is_final": 1,
+        })
+        columns.extend(["source_url", "raw_fields_json", "data_quality", "is_final"])
         updates = ", ".join(
             f"{column}=COALESCE(VALUES({column}), market_index_prices_daily.{column})"
             for column in columns if column not in {"index_id", "trading_date"}
@@ -485,6 +550,34 @@ class Node2MarketWriter:
             f"VALUES ({', '.join(':' + column for column in columns)}) "
             f"ON DUPLICATE KEY UPDATE {updates}, updated_at=CURRENT_TIMESTAMP"
         ), params)
+        metric_rows = []
+        for metric_code, metric in (record.fields.get("metrics") or {}).items():
+            if isinstance(metric, dict):
+                metric_value = metric.get("value")
+                metric_unit = metric.get("unit")
+                metric_label = metric.get("label")
+                metric_origin = metric.get("origin") or "source"
+                metadata = metric.get("metadata")
+            else:
+                metric_value, metric_unit, metric_label, metric_origin, metadata = metric, None, None, "source", None
+            metric_rows.append({
+                "index_id": index_id, "provider_id": provider_id, "trading_date": record.trade_date,
+                "metric_code": str(metric_code), "metric_value": _decimal_or_raw(metric_value),
+                "metric_unit": metric_unit, "metric_origin": metric_origin,
+                "metric_label": metric_label, "metadata_json": json.dumps(metadata, ensure_ascii=False, default=str)
+                if metadata is not None else None,
+            })
+        if metric_rows:
+            connection.execute(text("""
+                INSERT INTO market_index_metrics_daily
+                    (index_id, provider_id, trading_date, metric_code, metric_value, metric_unit,
+                     metric_origin, metric_label, metadata_json)
+                VALUES (:index_id, :provider_id, :trading_date, :metric_code, :metric_value, :metric_unit,
+                        :metric_origin, :metric_label, :metadata_json)
+                ON DUPLICATE KEY UPDATE metric_value=VALUES(metric_value), metric_unit=VALUES(metric_unit),
+                    metric_origin=VALUES(metric_origin), metric_label=VALUES(metric_label),
+                    metadata_json=VALUES(metadata_json), updated_at=CURRENT_TIMESTAMP
+            """), metric_rows)
 
     @staticmethod
     def _ensure_exchange(connection, code: str) -> int:
