@@ -216,7 +216,7 @@ class MarketReadModelPublisher:
     def _sync_index_candles(self) -> int:
         with self.market_engine.connect() as source:
             rows = source.execute(text("""
-                SELECT idx.code AS code, daily.trading_date,
+                SELECT idx.code AS symbol, daily.trading_date,
                        COALESCE(MAX(CASE WHEN provider.code='hnx_statistics' THEN daily.open_points END),
                                 MAX(CASE WHEN provider.code='vietstock_index_history' THEN daily.open_points END),
                                 MAX(CASE WHEN provider.code='cophieu68' THEN daily.open_points END),
