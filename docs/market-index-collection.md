@@ -16,12 +16,12 @@ The canonical close and change fields use index points; volume uses shares; valu
 
 ## Sources and scheduling
 
-- `hnx_index_statistics_job` reads dated official HNX PDF reports for 15 series spanning HOSE, HNX and UPCoM. Its date window is inclusive. It preserves the original report URL, PDF SHA-256, and source row. Weekday dates with no published report are recorded as gaps rather than fabricated values.
-- `cophieu68_index_history_job` supplements VN-Index and HNX30 with public daily OHLC/volume history. Change and previous close are derived from adjacent published closes and marked as derived metrics. It does not infer turnover from unrelated foreign-value columns.
+- `hnx_index_statistics_job` reads dated official HNX PDF reports for up to 15 series spanning HOSE, HNX and UPCoM. Some report versions provide only close/change/volume/value, so absent OHLC remains `NULL` and is marked partial. It preserves the original report URL, PDF SHA-256, and source row. Weekday dates with no published report are recorded as gaps rather than fabricated values; unreadable layouts are recorded as partial audit outcomes while other dates continue.
+- `cophieu68_index_history_job` supplements VN-Index with public daily OHLC/volume history. HNX30 is omitted because the public history page currently stops in 2019 for that index. Change and previous close are derived from adjacent published closes and marked as derived metrics. It does not infer turnover from unrelated foreign-value columns.
 - Existing `vietstock_market_job` remains the live board source; its public board is not treated as a historical source. A licensed history feed needs its configured credentials and mapping before it can backfill.
 
-The CoPhieu68 index job runs at 17:45 Vietnam time, the HNX report job at 18:30, and the canonical-to-read-model projection at 19:30 on weekdays. Dagster manual backfills accept inclusive `start_date` and `end_date` values.
+The CoPhieu68 index job runs at 17:45 Vietnam time and the HNX report job at 18:30 on weekdays. Each re-reads a rolling seven-calendar-day window so late or temporarily unparseable reports can be corrected idempotently; the canonical-to-read-model projection runs at 19:30. Dagster manual backfills accept inclusive `start_date` and `end_date` values.
 
 ## Coverage boundary
 
-`history_available` means the repository has a concrete public historical source configured. `catalog_only` means the index is named in the catalog but no historical rows are claimed yet. The HNX report has 15 rows per available report date; other HOSE sector/strategy series remain catalog-only until an authenticated historical data feed is configured. SSI FastConnect and DNSE OpenAPI document richer breadth and transaction metrics, but require account-issued credentials and signatures/API keys.
+`history_available` means the repository has a concrete public historical source configured. `catalog_only` means the index is named in the catalog but no historical rows are claimed yet. HNX reports have up to 15 rows per available report date; other HOSE sector/strategy series remain catalog-only until an authenticated historical data feed is configured. SSI FastConnect and DNSE OpenAPI document richer breadth and transaction metrics, but require account-issued credentials and signatures/API keys.

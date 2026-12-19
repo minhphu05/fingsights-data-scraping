@@ -32,14 +32,16 @@ class HnxIndexStatisticsClient:
     def __init__(self, config: dict[str, Any], index_universe: list[dict[str, Any]]):
         self.config = config
         self.index_universe = [item for item in index_universe if item.get("hnx_report_name")]
-        self.aliases = {
-            _normalize_name(str(item["hnx_report_name"])): item
-            for item in self.index_universe
-        }
+        self.aliases: dict[str, dict[str, Any]] = {}
+        for item in self.index_universe:
+            names = [item["hnx_report_name"], *item.get("hnx_report_aliases", [])]
+            for name in names:
+                self.aliases[_normalize_name(str(name))] = item
         self.request_interval_seconds = float(config.get("request_interval_seconds", 0.2))
         self.timeout_seconds = float(config.get("timeout_seconds", 30))
         self.fetch_attempts: list[dict[str, Any]] = []
         self.no_report_dates: list[str] = []
+        self.unparsed_report_dates: list[dict[str, str]] = []
         self._last_request_at = 0.0
 
     def collect(self, window: DateWindow) -> list[MarketRecord]:
@@ -84,7 +86,24 @@ class HnxIndexStatisticsClient:
             body = response.content
             if not body.startswith(b"%PDF"):
                 raise HnxIndexReportError(f"HNX returned a non-PDF response for {trading_date}: {response.headers.get('content-type')}")
-            rows = self._parse_pdf(body, trading_date, str(response.url))
+            try:
+                rows = self._parse_pdf(body, trading_date, str(response.url))
+            except HnxIndexReportError as exc:
+                # Preserve the rest of the date range when one published PDF
+                # changes layout. The exact failure is recorded in run audit.
+                self.unparsed_report_dates.append({
+                    "date": trading_date.isoformat(), "error": str(exc)[:1200],
+                })
+                self.fetch_attempts.append({
+                    "url": str(response.url), "resource_kind": "daily_index_pdf",
+                    "requested_at": requested_at, "completed_at": datetime.now(self.TIMEZONE).replace(tzinfo=None),
+                    "http_status": response.status_code, "content_type": response.headers.get("content-type"),
+                    "size_bytes": len(body), "response_sha256": sha256(body).hexdigest(),
+                    "duration_ms": round((time_module.monotonic() - started) * 1000),
+                    "outcome": "UNPARSED_REPORT", "error_type": type(exc).__name__,
+                    "error_message": str(exc)[:2000],
+                })
+                return []
             self.fetch_attempts.append({
                 "url": str(response.url), "resource_kind": "daily_index_pdf",
                 "requested_at": requested_at, "completed_at": datetime.now(self.TIMEZONE).replace(tzinfo=None),
@@ -140,11 +159,16 @@ class HnxIndexStatisticsClient:
                 break
         if definition is None or label_index is None:
             return None
-        numeric_values = [_parse_source_number(cell, integer=(offset >= 6)) for offset, cell in enumerate(cells[label_index + 1:])]
-        numeric_values = [value for value in numeric_values if value is not None]
-        if len(numeric_values) < 8:
+        # Keep empty cells in place: some official PDFs publish only Close,
+        # Change, %, volume and value, with Open/High/Low blank. Filtering
+        # blanks shifts the columns and makes an otherwise useful row invalid.
+        numeric_cells = cells[label_index + 1:]
+        if len(numeric_cells) < 8:
             return None
-        numeric_values = numeric_values[-8:]
+        numeric_values = [
+            _parse_source_number(cell, integer=(offset >= 6))
+            for offset, cell in enumerate(numeric_cells[:8])
+        ]
         values = dict(zip(self.COLUMNS, numeric_values))
         close = values.get("close_points")
         if close is None:
@@ -175,7 +199,11 @@ class HnxIndexStatisticsClient:
         fields = {
             "daily_only": True,
             "is_final": True,
-            "data_quality": "source_round_lot",
+            "data_quality": (
+                "source_partial_ohlc"
+                if any(values.get(field) is None for field in ("open_points", "high_points", "low_points"))
+                else "source_reported"
+            ),
             "index_name": definition["name"],
             "exchange_code": definition["exchange_code"],
             "family_code": definition.get("family_code"),
@@ -208,6 +236,7 @@ class HnxIndexStatisticsClient:
                 "provider_index_name": cells[label_index],
                 "source_row": cells,
                 "source_units": {"volume": "shares", "value": "VND", "round_lot_only": True},
+                "partial_ohlc": any(values.get(field) is None for field in ("open_points", "high_points", "low_points")),
             },
         )
 

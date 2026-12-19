@@ -7,7 +7,6 @@ retry_attempts: 3
 max_history_pages: 250
 indexes:
   - {code: VN-INDEX, provider_index_code: '^vnindex', provider_index_name: VN-Index}
-  - {code: HNX30-INDEX, provider_index_code: '^hnx30', provider_index_name: HNX30}
 coverage:
   date_window: inclusive
   metrics_from_source: [open_points, high_points, low_points, close_points, total_volume]

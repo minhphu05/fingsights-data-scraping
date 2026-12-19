@@ -689,8 +689,20 @@ def collect_hnx_index_statistics(context):
             "first_report_date": returned_dates[0] if returned_dates else None,
             "last_report_date": returned_dates[-1] if returned_dates else None,
             "weekdays_without_report": client.no_report_dates,
+            "unparsed_report_dates": client.unparsed_report_dates,
         }
-        audit.finish_run(run_row_id, "SUCCESS", discovered=len(records), persisted=persisted)
+        if client.unparsed_report_dates:
+            context.log.warning(
+                f"HNX published PDFs need parser review on {len(client.unparsed_report_dates)} dates: "
+                f"{json.dumps(client.unparsed_report_dates, ensure_ascii=False)}"
+            )
+        audit.finish_run(
+            run_row_id, "PARTIAL" if client.unparsed_report_dates else "SUCCESS",
+            discovered=len(records), persisted=persisted,
+            failed=len(client.unparsed_report_dates),
+            error=(json.dumps(client.unparsed_report_dates, ensure_ascii=False)[:4000]
+                   if client.unparsed_report_dates else None),
+        )
         context.log.info(f"HNX index report collection complete: {json.dumps(report_summary, ensure_ascii=False)}")
         return report_summary
     except Exception as exc:
@@ -1369,8 +1381,9 @@ def cophieu68_daily_schedule(context):
 )
 def cophieu68_index_daily_schedule(context):
     run_day = context.scheduled_execution_time.astimezone(LOCAL_TZ).date().isoformat()
+    start_day = (date.fromisoformat(run_day) - timedelta(days=7)).isoformat()
     return RunRequest(run_key=f"cophieu68-index-{run_day}", run_config={
-        "ops": {"collect_cophieu68_indices": {"config": {"start_date": run_day, "end_date": run_day}}}
+        "ops": {"collect_cophieu68_indices": {"config": {"start_date": start_day, "end_date": run_day}}}
     })
 
 
@@ -1382,8 +1395,9 @@ def cophieu68_index_daily_schedule(context):
 )
 def hnx_index_statistics_schedule(context):
     run_day = context.scheduled_execution_time.astimezone(LOCAL_TZ).date().isoformat()
+    start_day = (date.fromisoformat(run_day) - timedelta(days=7)).isoformat()
     return RunRequest(run_key=f"hnx-index-statistics-{run_day}", run_config={
-        "ops": {"collect_hnx_index_statistics": {"config": {"start_date": run_day, "end_date": run_day}}}
+        "ops": {"collect_hnx_index_statistics": {"config": {"start_date": start_day, "end_date": run_day}}}
     })
 
 
