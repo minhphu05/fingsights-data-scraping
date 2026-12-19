@@ -20,7 +20,8 @@ from ..sources.disclosures import (
     build_client as build_disclosure_client,
 )
 from ..sources.market import (
-    CoPhieu68Client, HnxIndexStatisticsClient, VietstockHistoryClient, VietstockPublicBoardClient,
+    CoPhieu68Client, HnxIndexStatisticsClient, VietstockHistoryClient,
+    VietstockIndexHistoryClient, VietstockPublicBoardClient,
 )
 from ..sources.news import (
     BaoMoiClient,
@@ -714,6 +715,48 @@ def collect_hnx_index_statistics(context):
 
 
 @op(config_schema={
+    "start_date": Field(String, is_required=False, description="Inclusive index history start date YYYY-MM-DD (defaults to today)"),
+    "end_date": Field(String, is_required=False, description="Inclusive index history end date YYYY-MM-DD (defaults to today)"),
+})
+def collect_vietstock_index_history(context):
+    source_config = _yaml(CONFIG_DIR / "sources/market/vietstock-index-history.yaml")
+    universe = _yaml(CONFIG_DIR / "reference/market-index-universe.yaml").get("indexes", [])
+    window = _window(context.op_config, source_config.get("timezone", "Asia/Ho_Chi_Minh"))
+    client = VietstockIndexHistoryClient(source_config, universe)
+    market_writer = Node2MarketWriter()
+    audit = ScrapeAuditWriter()
+    run_row_id = audit.start_run(
+        source_code=source_config["source_code"], source_kind="market_index",
+        display_name=source_config["name"], base_url=source_config["website"],
+        dagster_run_id=context.run_id, job_name="vietstock_index_history_job",
+        start_date=window.start_date, end_date=window.end_date,
+        config={"index_codes": [item["code"] for item in client.indices],
+                "date_window": [window.start_date.isoformat(), window.end_date.isoformat()]},
+    )
+    try:
+        catalog_count = market_writer.persist_index_catalog(universe)
+        records = client.collect(window)
+        persisted = market_writer.persist_records(records)
+        audit.save_items(run_row_id, source_config["source_code"], records)
+        audit.save_attempts(run_row_id, source_config["source_code"], client.fetch_attempts)
+        dates = sorted({record.trade_date.isoformat() for record in records})
+        result = {
+            "catalog_indices": catalog_count, "records": len(records),
+            "indices_with_history": len({record.symbol_or_index for record in records}),
+            "first_date": dates[0] if dates else None, "last_date": dates[-1] if dates else None,
+        }
+        audit.finish_run(run_row_id, "SUCCESS", discovered=len(records), persisted=persisted)
+        context.log.info(f"Vietstock index-history collection complete: {json.dumps(result, ensure_ascii=False)}")
+        return result
+    except Exception as exc:
+        audit.save_attempts(run_row_id, source_config["source_code"], client.fetch_attempts)
+        audit.finish_run(run_row_id, "FAILED", discovered=0, persisted=0, failed=1, error=str(exc)[:4000])
+        raise
+    finally:
+        market_writer.engine.dispose()
+
+
+@op(config_schema={
     "start_date": Field(String, is_required=False, description="Inclusive CoPhieu68 index history start date YYYY-MM-DD (defaults to today)"),
     "end_date": Field(String, is_required=False, description="Inclusive CoPhieu68 index history end date YYYY-MM-DD (defaults to today)"),
 })
@@ -1095,9 +1138,14 @@ def hnx_index_statistics_job():
     collect_hnx_index_statistics()
 
 
-@job(name="cophieu68_index_history_job", tags=_pod_tags("cophieu68-index", "512Mi"), description="Supplementary public VN-Index and HNX30 daily history from CoPhieu68.")
+@job(name="cophieu68_index_history_job", tags=_pod_tags("cophieu68-index", "512Mi"), description="Supplementary public VN-Index daily history from CoPhieu68.")
 def cophieu68_index_history_job():
     collect_cophieu68_indices()
+
+
+@job(name="vietstock_index_history_job", tags=_pod_tags("vietstock-index-history", "256Mi"), description="Public Vietstock daily OHLCV history for configured equity indices.")
+def vietstock_index_history_job():
+    collect_vietstock_index_history()
 
 
 @job(name="market_read_model_projection_job", tags=_pod_tags("market-read-model", "1Gi"), description="Project canonical market and financial news data into the finsights_market API read model.")
@@ -1401,6 +1449,20 @@ def hnx_index_statistics_schedule(context):
     })
 
 
+@schedule(
+    job=vietstock_index_history_job,
+    cron_schedule="50 17 * * 1-5",
+    execution_timezone="Asia/Ho_Chi_Minh",
+    name="vietstock_index_history_daily_schedule",
+)
+def vietstock_index_history_schedule(context):
+    run_day = context.scheduled_execution_time.astimezone(LOCAL_TZ).date().isoformat()
+    start_day = (date.fromisoformat(run_day) - timedelta(days=7)).isoformat()
+    return RunRequest(run_key=f"vietstock-index-history-{run_day}", run_config={
+        "ops": {"collect_vietstock_index_history": {"config": {"start_date": start_day, "end_date": run_day}}}
+    })
+
+
 defs = Definitions(
     jobs=[
         cafef_news_job,
@@ -1410,6 +1472,7 @@ defs = Definitions(
         cophieu68_market_job,
         hnx_index_statistics_job,
         cophieu68_index_history_job,
+        vietstock_index_history_job,
         financial_news_job,
         news_quality_backfill_job,
         *configured_news_jobs.values(),
@@ -1425,6 +1488,7 @@ defs = Definitions(
         cophieu68_daily_schedule,
         hnx_index_statistics_schedule,
         cophieu68_index_daily_schedule,
+        vietstock_index_history_schedule,
         *configured_news_schedules.values(),
         *official_disclosure_schedules.values(),
         *investor_relations_schedules.values(),

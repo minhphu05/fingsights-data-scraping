@@ -45,6 +45,11 @@ SOURCE_CONFIGS: Dict[str, Dict[str, Any]] = {
         "op_name": "collect_cophieu68_indices",
         "config_builder": lambda start, end, mode: {"start_date": start, "end_date": end},
     },
+    "vietstock_indices": {
+        "job_name": "vietstock_index_history_job",
+        "op_name": "collect_vietstock_index_history",
+        "config_builder": lambda start, end, mode: {"start_date": start, "end_date": end},
+    },
     "thanhnien": {
         "job_name": "thanhnien_news_job",
         "op_name": "collect_configured_news",

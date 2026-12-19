@@ -1,0 +1,19 @@
+source_code: vietstock_index_history
+name: Vietstock public daily index history
+website: https://datafeed.vietstock.vn/Home/ApiDocumentation?selectedApiId=8
+endpoint: https://api-demo.vietstock.vn/demo/history
+timezone: Asia/Ho_Chi_Minh
+resolution: D
+request_interval_seconds: 0.5
+timeout_seconds: 30
+prior_window_days: 7
+indexes:
+  - {code: HNX30-INDEX, provider_index_code: HNX30, provider_index_name: HNX30}
+coverage:
+  date_window: inclusive
+  metrics_from_source: [open_points, high_points, low_points, close_points, total_volume]
+  derived_metrics: [previous_close_points, change_points, change_percent]
+validation:
+  reject_rows_outside_requested_date_window: true
+  preserve_source_history_url: true
+  do_not_infer_turnover_from_volume: true
